@@ -1,11 +1,15 @@
+AstroCraft
+A modified version of PhotoCraft (https://github.com/storytold/photocraft) that adds
+astrophotography and infrared-photography tools. AstroCraft is not made, sponsored or endorsed by
+the ArtCraft Team.
+
 PhotoCraft
 Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
-(LICENSE-MIT, LICENSE-APACHE).
+(LICENSE-MIT, LICENSE-APACHE). AstroCraft's changes are under the same licenses.
 
-The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
-not open source and are not covered by the license above; their terms are in
-docs/brand/LICENSE-brand.txt.
+As PhotoCraft's brand terms require of modified versions, the ArtCraft name, wordmark and logos
+(PhotoCraft's docs/brand/) are removed from AstroCraft. They are trademarks of the ArtCraft Team.
 
 Third-party material
 
