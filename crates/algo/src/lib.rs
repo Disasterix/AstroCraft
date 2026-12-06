@@ -610,6 +610,10 @@ pub enum FilterParams {
     BackgroundExtraction(astro::Background),
     /// Stretches linear data (automatic, midtones or arcsinh).
     AstroStretch(astro::Stretch),
+    /// Richardson–Lucy deconvolution with a measured or given star PSF.
+    AstroDeconvolution(astro::Deconvolution),
+    /// Multiscale wavelet noise reduction, luminance and colour apart.
+    AstroNoiseReduction(astro::NoiseReduction),
 
     // ---- Infrared ----
     /// Routes any source channel to each output channel (red↔blue by default).
@@ -724,6 +728,13 @@ impl FilterParams {
         matches!(self, FilterParams::Fibers { .. } | FilterParams::Clouds { difference: false, .. })
     }
 
+    /// Whether the filter uses the selection for something other than where it applies, so it
+    /// corrects the whole layer: Remove Background Gradient sampling around (or only inside)
+    /// the selected areas.
+    pub fn ignores_selection(&self) -> bool {
+        matches!(self, FilterParams::BackgroundExtraction(b) if b.sample_areas != astro::SampleAreas::Auto)
+    }
+
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
     /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
     /// area is still clipped to the selection; Average also weights its mean by that coverage.
@@ -831,6 +842,8 @@ impl FilterParams {
             FilterParams::PixelExpression(_) => "Pixel Expression",
             FilterParams::BackgroundExtraction(_) => "Remove Background Gradient",
             FilterParams::AstroStretch(_) => "Stretch",
+            FilterParams::AstroDeconvolution(_) => "Deconvolution",
+            FilterParams::AstroNoiseReduction(_) => "Noise Reduction",
             FilterParams::SwapChannels(_) => "Swap Channels",
             FilterParams::InfraredWhiteBalance(_) => "Infrared White Balance",
             FilterParams::InfraredFalseColor(_) => "Infrared False Colour",
@@ -1106,7 +1119,9 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         | FilterParams::SyntheticGreen(_)
         | FilterParams::PixelExpression(_)
         | FilterParams::BackgroundExtraction(_)
-        | FilterParams::AstroStretch(_) => astro::kernel(params, src, out, ctx).unwrap_or_else(|| src.crop(out)),
+        | FilterParams::AstroStretch(_)
+        | FilterParams::AstroDeconvolution(_)
+        | FilterParams::AstroNoiseReduction(_) => astro::kernel(params, src, out, ctx).unwrap_or_else(|| src.crop(out)),
         FilterParams::SwapChannels(_) | FilterParams::InfraredWhiteBalance(_) | FilterParams::InfraredFalseColor(_) => {
             infrared::kernel(params, src, out, ctx).unwrap_or_else(|| src.crop(out))
         }

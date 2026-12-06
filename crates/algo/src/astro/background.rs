@@ -15,6 +15,13 @@
 //!    median level is added back, so the result keeps its brightness. With `neutralize` that
 //!    level is the same for every channel, which also removes a background colour cast.
 //!
+//! **Sample areas.** The automatic rejection can't tell faint nebulosity from sky, so the user can
+//! steer it with an [`AreaMask`] over the canvas: [`SampleAreas::Avoid`] keeps every masked pixel
+//! out of the samples (a nebula, a galaxy, a dust lane), [`SampleAreas::Only`] samples nothing
+//! else (a few patches of known empty sky). A cell partly in the mask is sampled from its allowed
+//! pixels, at their centroid. With only chosen areas the first brightness cut is skipped: the
+//! user has already said they are sky.
+//!
 //! The model is fitted once per run from the whole canvas ([`Model::fit`]); tiles only read it.
 
 use photocraft_geom::Rect;
@@ -52,10 +59,152 @@ pub enum BackgroundOutput {
     Corrected,
     /// The background model itself (to inspect it, or keep it on a layer).
     Background,
+    /// The image with the outline of every cell the model was fitted to, to check the sampling.
+    Samples,
+}
+
+/// Which pixels may be sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SampleAreas {
+    /// The whole canvas, with automatic rejection only.
+    #[default]
+    Auto,
+    /// Everywhere except the mask.
+    Avoid,
+    /// Only inside the mask.
+    Only,
+}
+
+/// A coarse mask over the canvas, `w` × `h` cells, as run lengths: alternately cells outside
+/// and inside, row after row, starting with outside. Cells map to fractions of the canvas, so
+/// one mask serves the full image and its previews.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AreaMask {
+    pub w: u32,
+    pub h: u32,
+    pub runs: Vec<u32>,
+}
+
+/// Largest side of a mask made from a selection or rectangles.
+pub const MASK_SIDE: u32 = 512;
+
+impl AreaMask {
+    /// The mask of `inside(x, y)` over a `w` × `h` grid of cells.
+    pub fn from_fn(w: u32, h: u32, mut inside: impl FnMut(u32, u32) -> bool) -> AreaMask {
+        let mut runs = Vec::new();
+        let (mut state, mut run) = (false, 0u32);
+        for y in 0..h {
+            for x in 0..w {
+                if inside(x, y) != state {
+                    runs.push(run);
+                    state = !state;
+                    run = 0;
+                }
+                run += 1;
+            }
+        }
+        runs.push(run);
+        AreaMask { w, h, runs }
+    }
+
+    /// The grid a mask of a `width` × `height` canvas uses: at most [`MASK_SIDE`] cells a side.
+    pub fn grid(width: u32, height: u32) -> (u32, u32) {
+        let long = width.max(height).max(1) as f32;
+        let k = (MASK_SIDE as f32 / long).min(1.0);
+        (((width as f32 * k).round() as u32).max(1), ((height as f32 * k).round() as u32).max(1))
+    }
+
+    /// The mask of rectangles `[x, y, w, h]`, fractions of a `width` × `height` canvas.
+    pub fn from_rects(rects: &[[f32; 4]], width: u32, height: u32) -> AreaMask {
+        let (w, h) = AreaMask::grid(width, height);
+        AreaMask::from_fn(w, h, |x, y| {
+            let (fx, fy) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            rects.iter().any(|r| fx >= r[0] && fx < r[0] + r[2] && fy >= r[1] && fy < r[1] + r[3])
+        })
+    }
+
+    /// The cells, row-major; `None` when the runs don't add up to the grid.
+    fn cells(&self) -> Option<Vec<bool>> {
+        let n = (self.w as usize).checked_mul(self.h as usize)?;
+        let mut cells = Vec::with_capacity(n);
+        for (i, run) in self.runs.iter().enumerate() {
+            if cells.len() + *run as usize > n {
+                return None;
+            }
+            cells.extend(std::iter::repeat_n(i % 2 == 1, *run as usize));
+        }
+        (cells.len() == n && n > 0).then_some(cells)
+    }
+
+    /// Whether any cell is inside.
+    pub fn any(&self) -> bool {
+        self.runs.iter().skip(1).step_by(2).any(|r| *r > 0)
+    }
+
+    /// `mask` (or an empty mask, when it is `None` or broken) of a `width` × `height` canvas
+    /// with the cells whose centres lie in `rect` (`[x0, y0, x1, y1]`, canvas pixels) set
+    /// `inside` or not: how a click on the image adds or removes an area.
+    pub fn paint(mask: Option<&AreaMask>, width: u32, height: u32, rect: [f64; 4], inside: bool) -> AreaMask {
+        let (w, h) = AreaMask::grid(width, height);
+        let cells = mask.filter(|m| m.w == w && m.h == h).and_then(AreaMask::cells).unwrap_or_else(|| vec![false; (w * h) as usize]);
+        let (sx, sy) = (f64::from(width.max(1)) / f64::from(w), f64::from(height.max(1)) / f64::from(h));
+        AreaMask::from_fn(w, h, |x, y| {
+            let (cx, cy) = ((f64::from(x) + 0.5) * sx, (f64::from(y) + 0.5) * sy);
+            if cx >= rect[0] && cx < rect[2] && cy >= rect[1] && cy < rect[3] { inside } else { cells[(y * w + x) as usize] }
+        })
+    }
+}
+
+/// The sample cell of a `width` × `height` canvas at `grid` cells across its longer side that
+/// holds canvas point `(x, y)`, as `[x0, y0, x1, y1]` in canvas pixels: the cells the filter
+/// samples and [`BackgroundOutput::Samples`] outlines. `None` off the canvas.
+pub fn cell_rect(width: u32, height: u32, grid: u32, x: f64, y: f64) -> Option<[f64; 4]> {
+    if !(x >= 0.0 && y >= 0.0 && x < f64::from(width) && y < f64::from(height)) {
+        return None;
+    }
+    let side = f64::from(cell_side(width.max(height), grid));
+    let (cx, cy) = ((x / side).floor() * side, (y / side).floor() * side);
+    Some([cx, cy, (cx + side).min(f64::from(width)), (cy + side).min(f64::from(height))])
+}
+
+/// The side of a sample cell, in pixels, for a canvas `long` pixels on its longer side.
+fn cell_side(long: u32, grid: u32) -> i32 {
+    (long as f32 / grid.clamp(2, 64) as f32).ceil().max(2.0) as i32
+}
+
+/// The mask decoded over a canvas region, for per-pixel reads.
+struct Areas {
+    cells: Vec<bool>,
+    w: usize,
+    h: usize,
+    region: Rect,
+    avoid: bool,
+}
+
+impl Areas {
+    fn new(p: &Background, region: Rect) -> Option<Areas> {
+        let avoid = match p.sample_areas {
+            SampleAreas::Auto => return None,
+            SampleAreas::Avoid => true,
+            SampleAreas::Only => false,
+        };
+        let mask = p.area_mask.as_ref()?;
+        Some(Areas { cells: mask.cells()?, w: mask.w as usize, h: mask.h as usize, region, avoid })
+    }
+
+    /// Whether pixel `(x, y)` may be sampled.
+    fn allows(&self, x: i32, y: i32) -> bool {
+        let fx = (x - self.region.x0) as f32 / self.region.width().max(1) as f32;
+        let fy = (y - self.region.y0) as f32 / self.region.height().max(1) as f32;
+        let cx = ((fx.max(0.0) * self.w as f32) as usize).min(self.w - 1);
+        let cy = ((fy.max(0.0) * self.h as f32) as usize).min(self.h - 1);
+        self.cells[cy * self.w + cx] != self.avoid
+    }
 }
 
 /// Remove Background Gradient parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Background {
     /// Cells across the longer side of the canvas (2–64).
@@ -74,6 +223,11 @@ pub struct Background {
     pub neutralize: bool,
     #[serde(default)]
     pub output: BackgroundOutput,
+    #[serde(default)]
+    pub sample_areas: SampleAreas,
+    /// The areas [`sample_areas`](Self::sample_areas) avoids or keeps to.
+    #[serde(default)]
+    pub area_mask: Option<AreaMask>,
 }
 
 impl Default for Background {
@@ -87,6 +241,8 @@ impl Default for Background {
             correction: Correction::Subtract,
             neutralize: false,
             output: BackgroundOutput::Corrected,
+            sample_areas: SampleAreas::Auto,
+            area_mask: None,
         }
     }
 }
@@ -96,12 +252,13 @@ const MAD_SIGMA: f32 = 1.4826;
 /// Rejection rounds after the first fit.
 const ROUNDS: usize = 4;
 
-/// One background sample: a cell's centre and per-channel level.
+/// One background sample: where it was taken, its per-channel level and its cell.
 #[derive(Clone, Debug, PartialEq)]
 struct Sample {
     x: f32,
     y: f32,
     values: Vec<f32>,
+    cell: Rect,
 }
 
 impl Sample {
@@ -110,28 +267,47 @@ impl Sample {
     }
 }
 
-/// The background level of one cell, or `None` when too little of it is covered.
-fn cell_sample(src: &Image, cell: Rect, ctx: &Ctx, cc: usize) -> Option<Sample> {
+/// The background level of one cell, or `None` when too little of it is covered. With `areas`,
+/// only the pixels it allows count, and the sample sits at their centroid.
+fn cell_sample(src: &Image, cell: Rect, ctx: &Ctx, cc: usize, areas: Option<&Areas>) -> Option<Sample> {
     let n = src.ch;
     // At most about 48 × 48 reads per cell.
     let stride = ((cell.width().max(cell.height()) as usize) / 48).max(1);
     let mut chans: Vec<Vec<f32>> = vec![Vec::new(); cc];
-    let mut seen = 0usize;
+    let (mut total, mut seen, mut sx, mut sy) = (0usize, 0usize, 0.0f64, 0.0f64);
     for y in (cell.y0..cell.y1).step_by(stride) {
         for x in (cell.x0..cell.x1).step_by(stride) {
+            total += 1;
+            if areas.is_some_and(|a| !a.allows(x, y)) {
+                continue;
+            }
             seen += 1;
             let px = src.px(x, y);
-            if (ctx.alpha && px[n - 1] < 0.5) || px[..cc].iter().any(|v| !v.is_finite()) {
+            // Exactly zero in every channel is no data (the empty border a stack leaves where
+            // frames don't overlap), not sky.
+            if (ctx.alpha && px[n - 1] < 0.5) || px[..cc].iter().any(|v| !v.is_finite()) || px[..cc].iter().all(|v| *v == 0.0) {
                 continue;
             }
             chans.iter_mut().zip(px).for_each(|(c, v)| c.push(*v));
+            sx += f64::from(x) + 0.5;
+            sy += f64::from(y) + 0.5;
         }
     }
-    if chans[0].len() < 4 || chans[0].len() * 2 < seen {
+    let used = chans[0].len();
+    if used < 4 || used * 2 < seen {
         return None;
     }
+    // A cell mostly in an avoided area is left out whole, so removing a cell removes all of it.
+    if areas.is_some_and(|a| a.avoid) && seen * 2 < total {
+        return None;
+    }
+    let (x, y) = if areas.is_some() {
+        ((sx / used as f64) as f32, (sy / used as f64) as f32)
+    } else {
+        ((cell.x0 + cell.x1) as f32 * 0.5, (cell.y0 + cell.y1) as f32 * 0.5)
+    };
     let values = chans.iter_mut().map(clipped_median).collect::<Option<Vec<f32>>>()?;
-    Some(Sample { x: (cell.x0 + cell.x1) as f32 * 0.5, y: (cell.y0 + cell.y1) as f32 * 0.5, values })
+    Some(Sample { x, y, values, cell })
 }
 
 /// Median after dropping values more than 2.5 robust sigmas above it (stars).
@@ -143,16 +319,15 @@ fn clipped_median(v: &mut Vec<f32>) -> Option<f32> {
 }
 
 /// Background samples of the grid over `region`.
-fn samples(src: &Image, region: Rect, ctx: &Ctx, cc: usize, grid: u32) -> (Vec<Sample>, f32) {
-    let long = region.width().max(region.height()) as f32;
-    let cell = (long / grid.clamp(2, 64) as f32).ceil().max(2.0) as i32;
+fn samples(src: &Image, region: Rect, ctx: &Ctx, cc: usize, grid: u32, areas: Option<&Areas>) -> (Vec<Sample>, f32) {
+    let cell = cell_side(region.width().max(region.height()), grid);
     let mut out = Vec::new();
     let mut y = region.y0;
     while y < region.y1 {
         let mut x = region.x0;
         while x < region.x1 {
             let r = Rect::new(x, y, x.saturating_add(cell).min(region.x1), y.saturating_add(cell).min(region.y1));
-            out.extend(cell_sample(src, r, ctx, cc));
+            out.extend(cell_sample(src, r, ctx, cc, areas));
             x = x.saturating_add(cell);
         }
         y = y.saturating_add(cell);
@@ -359,6 +534,8 @@ pub(crate) struct Model {
     lattice: Vec<f32>,
     /// The level added back per channel.
     level: Vec<f32>,
+    /// The cells the model was fitted to.
+    cells: Vec<Rect>,
     params: Background,
 }
 
@@ -371,9 +548,13 @@ impl Model {
         if region.is_empty() {
             return None;
         }
-        let (mut samples, cell) = samples(src, region, ctx, cc, p.grid_size);
+        let areas = Areas::new(p, region);
+        let (mut samples, cell) = samples(src, region, ctx, cc, p.grid_size, areas.as_ref());
         let keep = (samples.len() / 4).max(term_count(degree(p)) + 1).min(samples.len());
-        reject_bright(&mut samples, p.tolerance, keep);
+        // Areas the user chose as sky skip the first, coarse cut.
+        if p.sample_areas != SampleAreas::Only || areas.is_none() {
+            reject_bright(&mut samples, p.tolerance, keep);
+        }
         let mut model = fit(&samples, p, region, cell, cc)?;
         for _ in 0..ROUNDS {
             if !reject_residuals(&mut samples, &model, p.tolerance, keep, cc) {
@@ -381,7 +562,7 @@ impl Model {
             }
             model = fit(&samples, p, region, cell, cc)?;
         }
-        Some(Self::sampled(&model, &samples, region, cell, cc, *p))
+        Some(Self::sampled(&model, &samples, region, cell, cc, p.clone()))
     }
 
     /// The lattice of `model` over `region` and the level to add back.
@@ -409,7 +590,8 @@ impl Model {
             let common = level.iter().sum::<f32>() / cc as f32;
             level.iter_mut().for_each(|l| *l = common);
         }
-        Model { origin, step, lw, lh, cc, lattice, level, params }
+        let cells = samples.iter().map(|s| s.cell).collect();
+        Model { origin, step, lw, lh, cc, lattice, level, cells, params }
     }
 
     /// The model at pixel `(x, y)` (its centre), bilinear between lattice nodes.
@@ -432,6 +614,10 @@ impl Model {
         let mut res = src.crop(out);
         let n = src.ch;
         let cc = self.cc.min(n);
+        if self.params.output == BackgroundOutput::Samples {
+            self.outline_cells(&mut res, out, n, cc);
+            return res;
+        }
         let mut bg = vec![0.0f32; self.cc];
         let mut i = 0;
         for y in out.y0..out.y1 {
@@ -442,13 +628,32 @@ impl Model {
                 for c in 0..cc {
                     px[c] = match (self.params.output, self.params.correction) {
                         (BackgroundOutput::Background, _) => bg[c],
-                        (BackgroundOutput::Corrected, Correction::Subtract) => px[c] - bg[c] + self.level[c],
-                        (BackgroundOutput::Corrected, Correction::Divide) => px[c] / bg[c].max(1e-6) * self.level[c],
+                        (_, Correction::Subtract) => px[c] - bg[c] + self.level[c],
+                        (_, Correction::Divide) => px[c] / bg[c].max(1e-6) * self.level[c],
                     };
                 }
             }
         }
         res
+    }
+
+    /// Draws a two-pixel outline around every sampled cell into `res` (pixels of `out`, `n`
+    /// channels): green in colour, white in grey.
+    fn outline_cells(&self, res: &mut [f32], out: Rect, n: usize, cc: usize) {
+        let colour: Vec<f32> = if cc >= 3 { (0..cc).map(|c| if c == 1 { 1.0 } else { 0.0 }).collect() } else { vec![1.0; cc] };
+        let w = out.width() as i32;
+        for cell in &self.cells {
+            let edge = cell.intersect(&out);
+            for y in edge.y0..edge.y1 {
+                for x in edge.x0..edge.x1 {
+                    let border = x - cell.x0 < 2 || cell.x1 - 1 - x < 2 || y - cell.y0 < 2 || cell.y1 - 1 - y < 2;
+                    if border {
+                        let at = (((y - out.y0) * w + (x - out.x0)) as usize) * n;
+                        res[at..at + cc].copy_from_slice(&colour);
+                    }
+                }
+            }
+        }
     }
 }
 

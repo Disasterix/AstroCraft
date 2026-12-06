@@ -107,7 +107,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             }
             let key = d.key()?.to_owned();
             // The values OK runs: a document choice is its index, a colour its hex.
-            let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
+            let serde_json::Value::Object(fields) = crate::filter_dialog::preview_params(&key, d.fields()) else { return None };
             (d.id(), key, d.fields().clone(), fields)
         };
         // Previews edit what the command will: a targeted layer mask included (#780).

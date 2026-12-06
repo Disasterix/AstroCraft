@@ -1,7 +1,7 @@
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::*;
@@ -549,6 +549,8 @@ fn new_filters_have_dialogs_or_run_directly() {
         ("filter.astro.pixelExpression", true),
         ("filter.astro.backgroundExtraction", true),
         ("filter.astro.stretch", true),
+        ("filter.astro.deconvolution", true),
+        ("filter.astro.noiseReduction", true),
         ("filter.infrared.swapChannels", true),
         ("filter.infrared.whiteBalance", true),
         ("filter.infrared.falseColor", true),
@@ -2074,3 +2076,59 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+
+/// Swap Channels' quick swaps set the three channel menus at once, and the matching one shows pressed.
+#[test]
+fn swap_channels_quick_swaps_set_all_three_channels() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "#cc6633"})).unwrap();
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    let mut h = harness(app, egui::vec2(900.0, 800.0));
+    let id = open(h.state_mut(), photocraft_engine::infrared_cmds::SWAP_CHANNELS).unwrap();
+    h.run_steps(3);
+    let channels = |h: &Harness<'_, Box<PhotocraftApp>>| ["red", "green", "blue"].map(|key| field_json(h.state(), id, key));
+    for (label, sources) in rows::QUICK_SWAPS {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(channels(&h), sources.map(|s| json!(s)), "{label}");
+        let pressed = h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        assert!(pressed, "{label} shows as the current swap");
+    }
+    // The menus set by hand to no quick swap: none is pressed.
+    set(h.state_mut(), id, "green", json!("green"));
+    h.run_steps(3);
+    for (label, _) in rows::QUICK_SWAPS {
+        assert!(h.get_by_label(label).accesskit_node().toggled() != Some(egui::accesskit::Toggled::True), "{label} is not the current swap");
+    }
+    assert!(ok(h.state_mut(), id), "the swap applies");
+}
+
+#[test]
+fn background_gradient_shows_its_cells_and_clicks_remove_and_restore_them() {
+    use photocraft_engine::astro_cmds::{BACKGROUND_EXTRACTION, PIXEL_EXPRESSION};
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 32, "background": "#202020"})).unwrap();
+    s.execute(PIXEL_EXPRESSION, json!({"expression": "0.1 + 0.3 * x / 64"})).unwrap();
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    let mut h = harness(app, egui::vec2(900.0, 900.0));
+    let id = open(h.state_mut(), BACKGROUND_EXTRACTION).unwrap();
+    h.run_steps(3);
+    let fields = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    // The preview shows the cells; OK applies the correction, without the dialog's own keys.
+    assert_eq!(crate::filter_dialog::preview_params(BACKGROUND_EXTRACTION, &fields(&h))["output"], json!("samples"));
+    let run = crate::filter_dialog::command_params(BACKGROUND_EXTRACTION, &fields(&h));
+    assert_ne!(run["output"], json!("samples"));
+    assert!(run.as_object().unwrap().keys().all(|k| !k.starts_with("__")), "{run}");
+    // A click removes the cell under it from the model; Alt-click on it brings it back.
+    assert!(crate::filter_dialog::background_cell_pick(h.state_mut(), id, [3.0, 3.0], craft::keymap::Mods::default()));
+    let run = crate::filter_dialog::command_params(BACKGROUND_EXTRACTION, &fields(&h));
+    assert_eq!(run["sampleAreas"], json!("avoid"));
+    assert!(run["areaMask"].is_object(), "{run}");
+    let alt = craft::keymap::Mods { alt: true, ..craft::keymap::Mods::default() };
+    assert!(crate::filter_dialog::background_cell_pick(h.state_mut(), id, [3.0, 3.0], alt));
+    let run = crate::filter_dialog::command_params(BACKGROUND_EXTRACTION, &fields(&h));
+    assert!(run.get("areaMask").is_none() && run["sampleAreas"] == json!("auto"), "{run}");
+    // With a cell removed, OK runs the command.
+    assert!(crate::filter_dialog::background_cell_pick(h.state_mut(), id, [40.0, 20.0], craft::keymap::Mods::default()));
+    assert!(ok(h.state_mut(), id), "the correction applies");
+}

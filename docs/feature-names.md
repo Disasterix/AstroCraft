@@ -11,8 +11,10 @@ Filter › Astro holds PhotoCraft's own astrophotography tools. Each name descri
 | Remove Green Cast… | `filter.astro.removeColorCast` | Caps green (or, with `color: magenta`, lifts it against a magenta cast) at a level built from red and blue |
 | Synthetic Green… | `filter.astro.syntheticGreen` | Rebuilds green from Hα and OIII in a two-line narrowband image, optionally toward an SHO-like look. Methods: linear, geometric, adaptive, and Hα-modulated (for stretched data: Hα darkens or lightens the OIII around a pivot, and faint red and blue borrow a little of the other line) |
 | Pixel Expression… | `filter.astro.pixelExpression` | Computes each channel from a formula of the pixel, its position and image statistics |
-| Remove Background Gradient… | `filter.astro.backgroundExtraction` | Models the sky background as a smooth surface and subtracts or divides it out |
+| Remove Background Gradient… | `filter.astro.backgroundExtraction` | Models the sky background as a smooth surface and subtracts or divides it out; sample areas: Whole image (automatic), Avoid the selection, Only inside the selection; Show sampled cells |
 | Stretch… | `filter.astro.stretch` | Stretches linear data: automatic (median and spread), midtones, or colour-preserving arcsinh |
+| Deconvolution… | `filter.astro.deconvolution` | Sharpens linear data by Richardson–Lucy deconvolution with a star size measured from the image (or given), with noise damping, deringing and background protection |
+| Noise Reduction… | `filter.astro.noiseReduction` | Removes noise by multiscale wavelet thresholding, measuring the noise from the image; luminance and colour noise apart |
 
 ## Infrared filters
 
@@ -20,9 +22,15 @@ Filter › Infrared holds PhotoCraft's own infrared-photography tools, named for
 
 | Menu label | Command id | What it does |
 |---|---|---|
-| Swap Channels… | `filter.infrared.swapChannels` | Routes any source channel to each output channel (red↔blue by default), optionally keeping each pixel's luminance |
+| Swap Channels… | `filter.infrared.swapChannels` | Routes any source channel to each output channel (red↔blue by default), optionally keeping each pixel's luminance. Quick swaps: Red ↔ Blue, IRG (colour infrared), Green ↔ Blue. "IRG" is the generic name of the colour-infrared layer order, not a product name |
 | Infrared White Balance… | `filter.infrared.whiteBalance` | Neutralizes the cast of an infrared capture, measured from its brightest areas, the whole image or a point |
 | Infrared False Colour… | `filter.infrared.falseColor` | For full-spectrum captures behind a blue-blocking filter: infrared becomes red and the visible channels, minus infrared, become green and blue |
+
+## Stacking
+
+| Menu label | Command id | What it does |
+|---|---|---|
+| Stack Frames… | `file.astro.stack` | Aligns many frames of one target by their stars and combines them (average or median, with normalization, weights and outlier rejection) into a new 32-bit document, one layer per filter |
 
 "HOO" and "SHO" are the astronomy community's generic names for narrowband channel mappings (hydrogen-alpha, oxygen III, sulphur II), not product names.
 

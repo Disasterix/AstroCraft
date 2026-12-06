@@ -8,6 +8,8 @@
 //! * `filter.astro.backgroundExtraction`: Remove Background Gradient (light pollution,
 //!   vignetting).
 //! * `filter.astro.stretch`: Stretch, for linear data (automatic, midtones or arcsinh).
+//! * `filter.astro.deconvolution`: Deconvolution (Richardson–Lucy with a measured star PSF).
+//! * `filter.astro.noiseReduction`: Noise Reduction (multiscale wavelet thresholding).
 //!
 //! Photoshop has no such filters, so the ids are our own and the menu is Filter › Astro. They run
 //! through [`crate::filters::run_filter`] like every other filter (selection, smart filters, Last
@@ -15,11 +17,12 @@
 
 use photocraft_algo::FilterParams;
 use photocraft_algo::astro::{
-    Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Expression, GreenMethod, OiiiSource, Palette, RemoveCast, Stretch,
-    StretchMethod, SyntheticGreen,
+    AreaMask, Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Deconvolution, Expression, GreenMethod, NoiseReduction,
+    OiiiSource, Palette, PsfSource, RemoveCast, SampleAreas, Stretch, StretchMethod, SyntheticGreen,
 };
 use photocraft_color::ColorMode;
-use serde_json::Value;
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
@@ -29,9 +32,11 @@ pub const SYNTHETIC_GREEN: &str = "filter.astro.syntheticGreen";
 pub const PIXEL_EXPRESSION: &str = "filter.astro.pixelExpression";
 pub const BACKGROUND_EXTRACTION: &str = "filter.astro.backgroundExtraction";
 pub const STRETCH: &str = "filter.astro.stretch";
+pub const DECONVOLUTION: &str = "filter.astro.deconvolution";
+pub const NOISE_REDUCTION: &str = "filter.astro.noiseReduction";
 
 /// Every Filter › Astro command id.
-pub const IDS: [&str; 5] = [REMOVE_COLOR_CAST, SYNTHETIC_GREEN, PIXEL_EXPRESSION, BACKGROUND_EXTRACTION, STRETCH];
+pub const IDS: [&str; 7] = [REMOVE_COLOR_CAST, SYNTHETIC_GREEN, PIXEL_EXPRESSION, BACKGROUND_EXTRACTION, STRETCH, DECONVOLUTION, NOISE_REDUCTION];
 
 fn num(p: &Value, k: &str, d: f32, lo: f32, hi: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite()).map_or(d, |v| v.clamp(lo, hi))
@@ -110,8 +115,74 @@ pub(crate) fn background_extraction(p: &Value) -> FilterParams {
         smoothing: num(p, "smoothing", 0.5, 0.0, 1.0),
         correction: if word(p, "correction") == "divide" { Correction::Divide } else { Correction::Subtract },
         neutralize: flag(p, "neutralize", false),
-        output: if word(p, "output") == "background" { BackgroundOutput::Background } else { BackgroundOutput::Corrected },
+        output: match word(p, "output") {
+            "background" => BackgroundOutput::Background,
+            "samples" => BackgroundOutput::Samples,
+            _ => BackgroundOutput::Corrected,
+        },
+        sample_areas: sample_areas(p),
+        area_mask: p.get("areaMask").cloned().and_then(|m| serde_json::from_value::<AreaMask>(m).ok()),
     })
+}
+
+fn sample_areas(p: &Value) -> SampleAreas {
+    match word(p, "sampleAreas") {
+        "avoid" => SampleAreas::Avoid,
+        "only" => SampleAreas::Only,
+        _ => SampleAreas::Auto,
+    }
+}
+
+/// The rectangles of `areas`: `[x, y, w, h]` fractions of the canvas.
+fn rects(p: &Value) -> Vec<[f32; 4]> {
+    let Some(list) = p.get("areas").and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .filter_map(|r| {
+            let v: Vec<f32> = r.as_array()?.iter().filter_map(Value::as_f64).map(|v| v as f32).collect();
+            (v.len() == 4 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2], v[3]])
+        })
+        .collect()
+}
+
+/// The mask of the active document's selection, cell by cell at its centre pixel; `None`
+/// without a selection or with an empty one.
+fn selection_mask(s: &Session) -> Option<AreaMask> {
+    let d = s.active()?;
+    let sel = d.doc.selection.as_ref()?;
+    let (width, height) = (d.doc.size.width, d.doc.size.height);
+    let (w, h) = AreaMask::grid(width, height);
+    let n = sel.channels().max(1);
+    let rows: Vec<Vec<f32>> = (0..h)
+        .map(|cy| {
+            let y = (((cy as f32 + 0.5) / h as f32) * height as f32) as i32;
+            sel.read_region(Rect::new(0, y, width as i32, y + 1))
+        })
+        .collect();
+    let mask = AreaMask::from_fn(w, h, |cx, cy| {
+        let x = (((cx as f32 + 0.5) / w as f32) * width as f32) as usize;
+        rows[cy as usize].get(x * n).is_some_and(|v| *v >= 0.5)
+    });
+    mask.any().then_some(mask)
+}
+
+/// Remove Background Gradient's sample areas as an explicit `areaMask`: from `areas` when
+/// given, else from the selection. Recorded and smart-filter params then carry the areas the
+/// filter ran with, not whatever is selected later. Leaves `p` alone in automatic mode or when
+/// a mask is already there.
+pub(crate) fn prepare_background(s: &Session, p: &mut Value) {
+    if sample_areas(p) == SampleAreas::Auto || p.get("areaMask").is_some_and(|m| !m.is_null()) {
+        return;
+    }
+    let mask = match rects(p) {
+        r if !r.is_empty() => {
+            let (w, h) = s.active().map_or((1, 1), |d| (d.doc.size.width, d.doc.size.height));
+            Some(AreaMask::from_rects(&r, w, h)).filter(AreaMask::any)
+        }
+        _ => selection_mask(s),
+    };
+    if let (Some(mask), Value::Object(m)) = (mask, p) {
+        m.insert("areaMask".into(), json!(mask));
+    }
 }
 
 /// Stretch parameters (lenient).
@@ -129,6 +200,30 @@ pub(crate) fn stretch(p: &Value) -> FilterParams {
         white_point: num(p, "whitePoint", 1.0, 0.0, 1.0),
         midtones: num(p, "midtones", 0.5, 0.001, 0.999),
         stretch: num(p, "stretch", 100.0, 1.0, 10_000.0),
+    })
+}
+
+/// Deconvolution parameters (lenient).
+pub(crate) fn deconvolution(p: &Value) -> FilterParams {
+    FilterParams::AstroDeconvolution(Deconvolution {
+        psf: if word(p, "psf") == "manual" { PsfSource::Manual } else { PsfSource::Auto },
+        fwhm: num(p, "fwhm", 2.5, 0.5, 20.0),
+        iterations: num(p, "iterations", 20.0, 1.0, 100.0).round() as u32,
+        regularization: num(p, "regularization", 0.002, 0.0, 0.05),
+        deringing: num(p, "deringing", 0.7, 0.0, 1.0),
+        luminance_only: flag(p, "luminanceOnly", true),
+        protect_background: flag(p, "protectBackground", true),
+        amount: num(p, "amount", 1.0, 0.0, 1.0),
+    })
+}
+
+/// Noise Reduction parameters (lenient).
+pub(crate) fn noise_reduction(p: &Value) -> FilterParams {
+    FilterParams::AstroNoiseReduction(NoiseReduction {
+        amount: num(p, "amount", 0.8, 0.0, 1.0),
+        threshold: num(p, "threshold", 3.0, 0.5, 10.0),
+        scales: num(p, "scales", 4.0, 1.0, 6.0),
+        color_amount: num(p, "colorAmount", 1.0, 0.0, 1.0),
     })
 }
 
@@ -176,6 +271,16 @@ fn run(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if let Err(why) = enabled_for(s, id) {
         return Err(EngineError::Other(why));
     }
+    if id == BACKGROUND_EXTRACTION && sample_areas(p) != SampleAreas::Auto {
+        let mut prepared = p.clone();
+        prepare_background(s, &mut prepared);
+        if prepared.get("areaMask").is_none_or(Value::is_null) {
+            return Err(EngineError::BadParams {
+                cmd: id.into(),
+                msg: "sampleAreas avoid or only needs the areas: select them first (any selection tool; Shift adds more), or give `areas`".into(),
+            });
+        }
+    }
     crate::filters::run_filter(s, id, p)
 }
 
@@ -220,7 +325,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Remove Background Gradient…",
             menu: &["Filter", "Astro"],
             shortcut: None,
-            params: r##"{"gridSize":2..64=16,"tolerance":0.5..10=2,"model":"polynomial|smooth"="polynomial","degree":1..4=2,"smoothing":0..1=0.5,"correction":"subtract|divide"="subtract","neutralize":bool=false,"output":"corrected|background"="corrected"} (gridSize: sample cells across the long side; tolerance: object rejection in robust sigmas, lower rejects more; degree for polynomial, smoothing for smooth; divide for vignetting; neutralize also removes a background colour cast)"##,
+            params: r##"{"gridSize":2..64=16,"tolerance":0.5..10=2,"model":"polynomial|smooth"="polynomial","degree":1..4=2,"smoothing":0..1=0.5,"correction":"subtract|divide"="subtract","neutralize":bool=false,"output":"corrected|background|samples"="corrected","sampleAreas":"auto|avoid|only"="auto","areas":json?,"areaMask":json?} (gridSize: sample cells across the long side; tolerance: object rejection in robust sigmas, lower rejects more; degree for polynomial, smoothing for smooth; divide for vignetting; neutralize also removes a background colour cast. sampleAreas avoid keeps the selected areas (a nebula, a galaxy) out of the model; only samples nothing but them (patches of empty sky). Either corrects the whole layer, not just the selection. areas: [[x,y,w,h],...] fractions of the canvas instead of the selection. areaMask is the recorded form of the areas. output samples outlines the cells the model was fitted to)"##,
             enabled: |s| enabled_for(s, BACKGROUND_EXTRACTION),
             run: |s, p| run(s, BACKGROUND_EXTRACTION, p),
             journal: true,
@@ -233,6 +338,26 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"method":"auto|midtones|arcsinh"="auto","targetBackground":0.01..0.5=0.25,"shadowsClipping":-10..0=-2.8,"linked":bool=true,"blackPoint":0..1=0,"whitePoint":0..1=1,"midtones":0.001..0.999=0.5,"stretch":1..10000=100} (auto: from the image's median and spread, targetBackground/shadowsClipping/linked; midtones: blackPoint/whitePoint/midtones; arcsinh: blackPoint/stretch, keeps star colour)"##,
             enabled: |s| enabled_for(s, STRETCH),
             run: |s, p| run(s, STRETCH, p),
+            journal: true,
+        },
+        CommandSpec {
+            id: DECONVOLUTION,
+            label: "Deconvolution…",
+            menu: &["Filter", "Astro"],
+            shortcut: None,
+            params: r##"{"psf":"auto|manual"="auto","fwhm":0.5..20=2.5,"iterations":1..100=20,"regularization":0..0.05=0.002,"deringing":0..1=0.7,"luminanceOnly":bool=true,"protectBackground":bool=true,"amount":0..1=1} (for linear data, before stretching. psf auto measures the star FWHM in pixels from the image's unclipped, isolated stars, falling back to fwhm; manual uses fwhm. Richardson–Lucy iterations; regularization damps noise; deringing keeps pixels from turning darker around bright stars; protectBackground leaves the sky background unchanged; luminanceOnly keeps the colours)"##,
+            enabled: |s| enabled_for(s, DECONVOLUTION),
+            run: |s, p| run(s, DECONVOLUTION, p),
+            journal: true,
+        },
+        CommandSpec {
+            id: NOISE_REDUCTION,
+            label: "Noise Reduction…",
+            menu: &["Filter", "Astro"],
+            shortcut: None,
+            params: r##"{"amount":0..1=0.8,"threshold":0.5..10=3,"scales":1..6=4,"colorAmount":0..1=1} (multiscale wavelet noise reduction, measuring the noise from the image; linear or stretched data. amount: luminance noise; colorAmount: colour noise (RGB); threshold in noise sigmas, higher removes more; scales: 1 for pixel-level noise up to 6 for blotches of about 64 pixels)"##,
+            enabled: |s| enabled_for(s, NOISE_REDUCTION),
+            run: |s, p| run(s, NOISE_REDUCTION, p),
             journal: true,
         },
     ]

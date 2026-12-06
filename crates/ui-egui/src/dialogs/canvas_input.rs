@@ -312,10 +312,18 @@ pub(crate) fn pick_dropper(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) ->
     if replace_color {
         return crate::filter_dialog::replace_color_sample(app, id, at, mods);
     }
+    if background_cells(app, id) {
+        return crate::filter_dialog::background_cell_pick(app, id, at, mods);
+    }
     let Some(color) = sampled(app, at) else { return true };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return false };
     dialog.answer_eyedropper(key, color);
     true
+}
+
+/// Whether `id` is a Remove Background Gradient dialog, whose armed dropper removes sample cells.
+fn background_cells(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.key()) == Some(photocraft_engine::astro_cmds::BACKGROUND_EXTRACTION)
 }
 
 /// A press at `at` with Color Range open: samples the image under the dialog's sample tool and `mods`. `false` when
@@ -397,6 +405,7 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
+        DialogPick::ParamDropper if app.dialog_dropper.as_ref().is_some_and(|(id, _)| background_cells(app, *id)) => Cursor::System(CursorIcon::Crosshair),
         DialogPick::TonePicker(_) | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());

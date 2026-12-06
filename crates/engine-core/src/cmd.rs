@@ -82,6 +82,8 @@ pub mod history_select_cmds;
 pub mod history_source_cmds;
 pub mod image_cmds;
 pub mod infrared_cmds;
+pub mod grade_cmds;
+pub mod stack_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_multi_history_tests;

@@ -160,6 +160,7 @@ pub(crate) mod params {
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
+        ParamFamily { listing: Some(super::astro_stack_dialog::listing), ..ParamFamily::new(super::astro_stack_dialog::owns, super::astro_stack_dialog::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
@@ -958,6 +959,7 @@ pub mod smart_filter_dialog;
 pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
+pub mod astro_stack_dialog;
 pub mod stroke_ui;
 pub mod targa_options_ui;
 #[cfg(test)]

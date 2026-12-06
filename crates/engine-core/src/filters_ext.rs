@@ -231,6 +231,8 @@ const PARAMS: &[(&str, Build)] = &[
     (crate::astro_cmds::PIXEL_EXPRESSION, crate::astro_cmds::pixel_expression),
     (crate::astro_cmds::BACKGROUND_EXTRACTION, crate::astro_cmds::background_extraction),
     (crate::astro_cmds::STRETCH, crate::astro_cmds::stretch),
+    (crate::astro_cmds::DECONVOLUTION, crate::astro_cmds::deconvolution),
+    (crate::astro_cmds::NOISE_REDUCTION, crate::astro_cmds::noise_reduction),
     (crate::infrared_cmds::SWAP_CHANNELS, crate::infrared_cmds::swap_channels),
     (crate::infrared_cmds::WHITE_BALANCE, crate::infrared_cmds::white_balance),
     (crate::infrared_cmds::FALSE_COLOR, crate::infrared_cmds::false_color),
@@ -494,6 +496,9 @@ fn uses_colours(id: &str) -> bool {
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
+    if id == crate::astro_cmds::BACKGROUND_EXTRACTION {
+        crate::astro_cmds::prepare_background(s, &mut out);
+    }
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
@@ -509,6 +514,10 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
 /// fail here.
 pub(crate) fn journal_shape_path(s: &Session, id: &str, p: &mut Value) {
     let _ = resolve_shape_path(s, id, p);
+    // Remove Background Gradient records the areas it sampled, not a reference to the selection.
+    if id == crate::astro_cmds::BACKGROUND_EXTRACTION {
+        crate::astro_cmds::prepare_background(s, p);
+    }
 }
 
 /// Keep portable custom-shape geometry in recorded params. Kernel preparation stays in the job.

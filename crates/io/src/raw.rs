@@ -21,6 +21,8 @@ pub use photocraft_raw::{EXTENSIONS, Tone, retone};
 use crate::flat::image_to_document;
 use crate::{ImportResult, IoError};
 
+pub mod linear;
+
 /// `true` if `bytes` are a camera raw file `photocraft-raw` recognises.
 pub fn is_raw(bytes: &[u8]) -> bool {
     photocraft_raw::is_raw(bytes)

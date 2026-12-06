@@ -313,7 +313,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     .map_err(EngineError::Other)?;
                 ctx.stage(0.1, 1.0, &msg, |ctl| algo::try_apply_in_with(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
             };
-            let selection = doc.selection.clone();
+            // A filter that samples by the selection (Remove Background Gradient's areas) corrects
+            // the whole layer.
+            let selection = if fp.ignores_selection() { None } else { doc.selection.clone() };
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way; the selection masks them.

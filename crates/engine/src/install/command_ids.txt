@@ -175,9 +175,12 @@ filter.astro.syntheticGreen
 filter.astro.pixelExpression
 filter.astro.backgroundExtraction
 filter.astro.stretch
+filter.astro.deconvolution
+filter.astro.noiseReduction
 filter.infrared.swapChannels
 filter.infrared.whiteBalance
 filter.infrared.falseColor
+file.astro.stack
 filter.filterGallery
 filter.gallery.coloredPencil
 filter.gallery.cutout

@@ -29,7 +29,7 @@ use crate::PhotocraftApp;
 mod color_settings_presets;
 pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
-pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
+pub(crate) use rows::{REPLACE_COLOR, background_cell_pick, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
@@ -928,6 +928,16 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }
 
+/// The parameters a dialog's preview runs: [`command_params`], except that Remove Background
+/// Gradient shows its sample cells while Show Sample Cells is on (OK still applies the correction).
+pub(crate) fn preview_params(command: &str, fields: &DialogFields) -> Value {
+    let mut params = command_params(command, fields);
+    if command == photocraft_engine::astro_cmds::BACKGROUND_EXTRACTION && fields.bool(rows::SHOW_CELLS) != Some(false) {
+        params["output"] = json!("samples");
+    }
+    params
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
 /// OK both build their parameters here, so they cannot differ.
@@ -1014,6 +1024,14 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
+    }
+    if command == photocraft_engine::astro_cmds::BACKGROUND_EXTRACTION {
+        for key in [rows::SHOW_CELLS, rows::CELL_TOOL] {
+            map.remove(key);
+        }
+        if map.get("areaMask").is_some_and(Value::is_null) {
+            map.remove("areaMask");
+        }
     }
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.

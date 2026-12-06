@@ -18,16 +18,22 @@ use crate::{Ctx, FilterParams, Halo};
 
 mod background;
 mod cast;
+mod deconv;
+mod denoise;
 pub mod expr;
 mod palette;
+mod plane;
+pub mod stack;
 pub mod stats;
 mod stretch;
 
 #[cfg(test)]
 mod tests;
 
-pub use background::{Background, BackgroundModel, BackgroundOutput, Correction};
+pub use background::{AreaMask, Background, BackgroundModel, BackgroundOutput, Correction, MASK_SIDE, SampleAreas, cell_rect};
 pub use cast::{CastColor, CastMethod, RemoveCast};
+pub use deconv::{Deconvolution, PsfSource};
+pub use denoise::NoiseReduction;
 pub use expr::Expression;
 pub use palette::{GreenMethod, OiiiSource, Palette, SyntheticGreen};
 pub use stretch::{Stretch, StretchMethod};
@@ -48,7 +54,7 @@ pub(crate) fn halo(p: &FilterParams) -> Option<Halo> {
         FilterParams::RemoveColorCast(_) | FilterParams::SyntheticGreen(_) => Halo::Radius(0),
         FilterParams::PixelExpression(e) if e.uses_stats() => Halo::Bounds,
         FilterParams::PixelExpression(_) => Halo::Radius(0),
-        FilterParams::BackgroundExtraction(_) => Halo::Bounds,
+        FilterParams::BackgroundExtraction(_) | FilterParams::AstroDeconvolution(_) | FilterParams::AstroNoiseReduction(_) => Halo::Bounds,
         FilterParams::AstroStretch(s) if s.uses_stats() => Halo::Bounds,
         FilterParams::AstroStretch(_) => Halo::Radius(0),
         _ => return None,
@@ -68,6 +74,10 @@ pub(crate) fn kernel(p: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Opt
         FilterParams::PixelExpression(e) => expr::kernel(src, out, ctx, e),
         FilterParams::BackgroundExtraction(b) => background::kernel(src, out, ctx, b),
         FilterParams::AstroStretch(s) => stretch::kernel(src, out, ctx, s),
+        FilterParams::AstroDeconvolution(_) | FilterParams::AstroNoiseReduction(_) => match Prepared::new(p, src, ctx) {
+            Some(prepared) => prepared.run(src, out, ctx),
+            None => src.crop(out),
+        },
         _ => return None,
     })
 }
@@ -78,6 +88,8 @@ pub(crate) enum Prepared {
     Background(background::Model),
     Stretch(stretch::Plan),
     Expression(expr::Bound),
+    /// The whole result, computed once (Deconvolution, Noise Reduction); tiles are cut from it.
+    Rendered(Image),
 }
 
 impl Prepared {
@@ -88,6 +100,8 @@ impl Prepared {
             FilterParams::BackgroundExtraction(b) => background::Model::fit(b, src, ctx).map(Prepared::Background),
             FilterParams::AstroStretch(s) if s.uses_stats() => stretch::Plan::new(s, src, ctx).map(Prepared::Stretch),
             FilterParams::PixelExpression(e) if e.uses_stats() => expr::prepare(e, src, ctx).map(Prepared::Expression),
+            FilterParams::AstroDeconvolution(d) => deconv::render(d, src, ctx).map(Prepared::Rendered),
+            FilterParams::AstroNoiseReduction(n) => denoise::render(n, src, ctx).map(Prepared::Rendered),
             _ => None,
         }
     }
@@ -98,6 +112,7 @@ impl Prepared {
             Prepared::Background(m) => m.run(src, out),
             Prepared::Stretch(plan) => plan.run(src, out, ctx),
             Prepared::Expression(bound) => expr::run(bound, src, out, ctx),
+            Prepared::Rendered(img) => img.crop(out),
         }
     }
 }

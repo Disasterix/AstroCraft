@@ -70,6 +70,8 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
+        photocraft_engine::infrared_cmds::SWAP_CHANNELS => params.insert(0, quick_swaps()),
+        photocraft_engine::astro_cmds::BACKGROUND_EXTRACTION => background_areas(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -83,6 +85,43 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
     }
+}
+
+// --- Swap Channels ---------------------------------------------------------------------------------------------
+
+/// The common infrared channel swaps: `(label, [source of red, of green, of blue])`.
+pub(crate) const QUICK_SWAPS: [(&str, [&str; 3]); 3] = [
+    // The classic false-colour fix: the warm infrared sky turns blue.
+    ("Red ↔ Blue", ["blue", "green", "red"]),
+    // Colour-infrared film: infrared (the blue channel behind a blue-blocking filter) becomes red, red becomes
+    // green and green becomes blue, so foliage turns red.
+    ("IRG (colour infrared)", ["blue", "red", "green"]),
+    ("Green ↔ Blue", ["red", "blue", "green"]),
+];
+
+/// Swap Channels' row of quick swaps: each button sets the three channel menus at once (and the preview follows);
+/// the one the menus currently match shows pressed.
+fn quick_swaps() -> Param {
+    Param::custom("__quickSwaps", Label::from(tl!("Quick swaps")), |ui, fields, _| {
+        let current = ["red", "green", "blue"].map(|key| fields.text(key).unwrap_or("").to_owned());
+        let mut picked = None;
+        let response = Row::new()
+            .show(ui, |ui, _| {
+                for (label, sources) in QUICK_SWAPS {
+                    let on = current.iter().zip(sources).all(|(c, s)| c == s);
+                    if ToggleButton::new(Label::from(tl!(label)), Bind::given(on)).show(ui).clicks > 0 {
+                        picked = Some(sources);
+                    }
+                }
+            })
+            .output;
+        if let Some(sources) = picked {
+            for (key, source) in ["red", "green", "blue"].into_iter().zip(sources) {
+                fields.set(key, source);
+            }
+        }
+        response
+    })
 }
 
 /// The row `key` of `params`, mutably.
@@ -626,6 +665,107 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     dialog.set_field("order", FieldValue::Json(json!(samples.order)));
     if sets_color {
         dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
+    }
+    true
+}
+
+/// Remove Background Gradient's private keys: whether the preview shows the sample cells, and
+/// whether a click on the image removes cells (`remove`, or empty).
+pub(crate) const SHOW_CELLS: &str = "__showCells";
+pub(crate) const CELL_TOOL: &str = "__cellTool";
+/// The eyedropper request a click on the image answers while the cell tool is armed.
+const CELLS_REQUEST: &str = "cells";
+
+/// Remove Background Gradient: the preview shows the cells the model is fitted to (on by
+/// default), and clicks and drags on the image remove cells from it (Alt brings them back). The
+/// removed areas go to the command as `areaMask` with `sampleAreas` avoid; the selection-based
+/// modes stay for scripts.
+fn background_areas(params: &mut Vec<Param>) {
+    params.retain(|p| !matches!(p.key.as_str(), "areas" | "areaMask" | "sampleAreas"));
+    for p in params.iter_mut() {
+        if p.key != "output" {
+            continue;
+        }
+        if let ParamKind::Choice { options, .. } = &mut p.kind {
+            options.retain(|(id, _)| id != "samples");
+            for (id, label) in options.iter_mut() {
+                match id.as_str() {
+                    "corrected" => *label = Label::from(tl!("Corrected image").to_string()),
+                    "background" => *label = Label::from(tl!("Background model").to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    params.push(Param::new(SHOW_CELLS, tl!("Show sample cells"), ParamKind::bool(true)).not_remembered());
+    params.push(cell_tools_row());
+}
+
+/// The cell tool: armed, a click or drag on the image removes the cells under it (with Alt, brings
+/// them back); Restore All brings back every removed cell.
+fn cell_tools_row() -> Param {
+    Param::custom("__cellTools", Label::from(tl!("Sample cells")), |ui, fields, cx| {
+        let showing = fields.bool(SHOW_CELLS) != Some(false);
+        let armed = showing && fields.text(CELL_TOOL).unwrap_or_default() == "remove";
+        if armed {
+            cx.arm_eyedropper(EyedropperRequest::new(CELLS_REQUEST));
+        }
+        let response = Row::new()
+            .show(ui, |ui, _| {
+                let toggle = ToggleButton::new(Label::from(tl!("Remove cells by clicking")), Bind::given(armed)).id_salt("removeCells").show(ui);
+                match toggle.value().copied() {
+                    Some(true) => {
+                        fields.set(CELL_TOOL, "remove");
+                        fields.set(SHOW_CELLS, true);
+                    }
+                    Some(false) => fields.set(CELL_TOOL, ""),
+                    None => {}
+                }
+                let removed = area_mask_of(fields).is_some_and(|m| m.any());
+                if craft::ui::buttons::Button::new(Label::from(tl!("Restore All"))).enabled(removed).show(ui).clicked() {
+                    fields.remove("areaMask");
+                    fields.remove("sampleAreas");
+                }
+            })
+            .output;
+        cx.sampling(armed);
+        Text::new(tl!("Click or drag on the image to remove cells from the model, for example on a nebula or a stacking edge. Alt-click brings a cell back."))
+            .role(TypeRole::Caption)
+            .show(ui);
+        response
+    })
+    .opens_with("remove")
+}
+
+/// The removed areas a Remove Background Gradient dialog holds.
+fn area_mask_of(fields: &DialogFields) -> Option<photocraft_algo::astro::AreaMask> {
+    fields.get("areaMask").and_then(|v| serde_json::to_value(v).ok()).and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// A press or drag step at document point `at` with Remove Background Gradient's cell tool armed:
+/// the sample cell there is removed from the model (with Alt, brought back). `false` when `id` is
+/// no such dialog.
+pub(crate) fn background_cell_pick(app: &mut PhotocraftApp, id: DialogId, at: [f64; 2], mods: Mods) -> bool {
+    use photocraft_algo::astro::{AreaMask, cell_rect};
+    let Some((grid, mask)) = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedParamDialog>(id)
+        .filter(|d| d.key() == Some(photocraft_engine::astro_cmds::BACKGROUND_EXTRACTION))
+        .map(|d| (d.fields().number("gridSize").unwrap_or(16.0), area_mask_of(d.fields())))
+    else {
+        return false;
+    };
+    let Some((w, h)) = app.session.active().map(|st| (st.doc.size.width, st.doc.size.height)) else { return true };
+    let Some(cell) = cell_rect(w, h, grid.round().clamp(2.0, 64.0) as u32, at[0], at[1]) else { return true };
+    let mask = AreaMask::paint(mask.as_ref(), w, h, cell, !mods.alt);
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return true };
+    if mask.any() {
+        dialog.set_field("areaMask", FieldValue::Json(json!(mask)));
+        dialog.set_field("sampleAreas", FieldValue::Json(json!("avoid")));
+    } else {
+        dialog.set_field("areaMask", FieldValue::Json(Value::Null));
+        dialog.set_field("sampleAreas", FieldValue::Json(json!("auto")));
     }
     true
 }

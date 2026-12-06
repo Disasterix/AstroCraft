@@ -263,6 +263,7 @@ fn wraps(id: &str) -> bool {
             | "file.automate.batch"
             | "file.scripts.imageProcessor"
             | "file.scripts.loadFilesIntoStack"
+            | "file.astro.stack"
             | "file.automate.photomerge"
             | "file.automate.mergeToHdrPro"
             | "file.automate.lensCorrection"
