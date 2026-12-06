@@ -35,6 +35,8 @@ const TABLES: &[Table] = &[
     ("filters", crate::filters::specs),
     ("filters_ext", crate::filters_ext::specs),
     ("color_to_alpha_cmds", crate::color_to_alpha_cmds::specs),
+    ("astro_cmds", crate::astro_cmds::specs),
+    ("infrared_cmds", crate::infrared_cmds::specs),
     ("gallery_cmds", crate::gallery_cmds::specs),
     ("gradient_fill_cmds", crate::gradient_fill_cmds::specs),
     ("solid_fill_cmds", crate::solid_fill_cmds::specs),

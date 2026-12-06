@@ -34,6 +34,7 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+pub mod astro_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
@@ -80,6 +81,7 @@ pub mod history_options_cmds;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
 pub mod image_cmds;
+pub mod infrared_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_multi_history_tests;

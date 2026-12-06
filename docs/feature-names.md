@@ -2,6 +2,30 @@
 
 PhotoCraft names its own raw-processing workspace **RAW Develop**, the adjustment **RAW Develop Filter**, and its raw preferences **RAW Defaults**. All 34 shipped non-English catalogs use the new keys and localized labels.
 
+## Astro filters
+
+Filter › Astro holds PhotoCraft's own astrophotography tools. Each name describes what the tool does; none uses another astro application's product or process name.
+
+| Menu label | Command id | What it does |
+|---|---|---|
+| Remove Green Cast… | `filter.astro.removeColorCast` | Caps green (or, with `color: magenta`, lifts it against a magenta cast) at a level built from red and blue |
+| Synthetic Green… | `filter.astro.syntheticGreen` | Rebuilds green from Hα and OIII in a two-line narrowband image, optionally toward an SHO-like look. Methods: linear, geometric, adaptive, and Hα-modulated (for stretched data: Hα darkens or lightens the OIII around a pivot, and faint red and blue borrow a little of the other line) |
+| Pixel Expression… | `filter.astro.pixelExpression` | Computes each channel from a formula of the pixel, its position and image statistics |
+| Remove Background Gradient… | `filter.astro.backgroundExtraction` | Models the sky background as a smooth surface and subtracts or divides it out |
+| Stretch… | `filter.astro.stretch` | Stretches linear data: automatic (median and spread), midtones, or colour-preserving arcsinh |
+
+## Infrared filters
+
+Filter › Infrared holds PhotoCraft's own infrared-photography tools, named for what they do.
+
+| Menu label | Command id | What it does |
+|---|---|---|
+| Swap Channels… | `filter.infrared.swapChannels` | Routes any source channel to each output channel (red↔blue by default), optionally keeping each pixel's luminance |
+| Infrared White Balance… | `filter.infrared.whiteBalance` | Neutralizes the cast of an infrared capture, measured from its brightest areas, the whole image or a point |
+| Infrared False Colour… | `filter.infrared.falseColor` | For full-spectrum captures behind a blue-blocking filter: infrared becomes red and the visible channels, minus infrared, become green and blue |
+
+"HOO" and "SHO" are the astronomy community's generic names for narrowband channel mappings (hydrogen-alpha, oxygen III, sulphur II), not product names.
+
 ## Compatibility boundary
 
 The `filter.cameraRaw` command, raw preference IDs, Rust type names and serialized settings remain stable. Existing documents retain their own saved filter names. New filters get the neutral display name.

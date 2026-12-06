@@ -225,6 +225,15 @@ const PARAMS: &[(&str, Build)] = &[
         output: choice(p, "rowOrder", "hsb", HSB_MODELS, HsbModel::Rgb),
     }),
     (crate::color_to_alpha_cmds::ID, crate::color_to_alpha_cmds::params),
+    // Astro
+    (crate::astro_cmds::REMOVE_COLOR_CAST, crate::astro_cmds::remove_color_cast),
+    (crate::astro_cmds::SYNTHETIC_GREEN, crate::astro_cmds::synthetic_green),
+    (crate::astro_cmds::PIXEL_EXPRESSION, crate::astro_cmds::pixel_expression),
+    (crate::astro_cmds::BACKGROUND_EXTRACTION, crate::astro_cmds::background_extraction),
+    (crate::astro_cmds::STRETCH, crate::astro_cmds::stretch),
+    (crate::infrared_cmds::SWAP_CHANNELS, crate::infrared_cmds::swap_channels),
+    (crate::infrared_cmds::WHITE_BALANCE, crate::infrared_cmds::white_balance),
+    (crate::infrared_cmds::FALSE_COLOR, crate::infrared_cmds::false_color),
     // Video
     ("filter.video.deInterlace", |p| FilterParams::DeInterlace {
         eliminate_even: s(p, "eliminate", "oddFields") == "evenFields",

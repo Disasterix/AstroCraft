@@ -170,6 +170,14 @@ filter.other.hsbHsl
 filter.video.deInterlace
 filter.video.ntscColors
 filter.other.colorToAlpha
+filter.astro.removeColorCast
+filter.astro.syntheticGreen
+filter.astro.pixelExpression
+filter.astro.backgroundExtraction
+filter.astro.stretch
+filter.infrared.swapChannels
+filter.infrared.whiteBalance
+filter.infrared.falseColor
 filter.filterGallery
 filter.gallery.coloredPencil
 filter.gallery.cutout

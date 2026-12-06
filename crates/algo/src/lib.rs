@@ -21,6 +21,7 @@
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
+pub mod astro;
 pub mod average;
 mod blur;
 mod blur2;
@@ -45,6 +46,7 @@ mod gallery;
 pub mod hdr;
 pub mod histogram;
 mod image;
+pub mod infrared;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
@@ -597,6 +599,26 @@ pub enum FilterParams {
         alpha_only: bool,
     },
 
+    // ---- Astro ----
+    /// Lowers green (or raises it against magenta) where red and blue don't support it.
+    RemoveColorCast(astro::RemoveCast),
+    /// Rebuilds green from Hα (red) and OIII for two-line narrowband images.
+    SyntheticGreen(astro::SyntheticGreen),
+    /// Computes each colour channel from an expression.
+    PixelExpression(astro::Expression),
+    /// Models the sky background as a smooth surface and removes it.
+    BackgroundExtraction(astro::Background),
+    /// Stretches linear data (automatic, midtones or arcsinh).
+    AstroStretch(astro::Stretch),
+
+    // ---- Infrared ----
+    /// Routes any source channel to each output channel (red↔blue by default).
+    SwapChannels(infrared::SwapChannels),
+    /// Neutralizes an infrared cast from the image average, its brightest areas or a point.
+    InfraredWhiteBalance(infrared::InfraredWhiteBalance),
+    /// Infrared to red, visible channels down to green and blue: a colour infrared look.
+    InfraredFalseColor(infrared::FalseColor),
+
     // ---- Video ----
     /// Removes the even (or odd) lines and rebuilds them by interpolation (or duplication).
     DeInterlace {
@@ -651,7 +673,7 @@ impl FilterParams {
             | FilterParams::Percentile(_) => Halo::Bounds,
             FilterParams::ChannelNoise(_) => Halo::Bounds,
             FilterParams::Convolution(_) => Halo::Bounds,
-            other => halo_ext(other),
+            other => astro::halo(other).or_else(|| infrared::halo(other)).unwrap_or_else(|| halo_ext(other)),
         }
     }
 
@@ -706,22 +728,26 @@ impl FilterParams {
     /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
     /// area is still clipped to the selection; Average also weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
-        matches!(
-            self,
-            FilterParams::Clouds { .. }
-                | FilterParams::Fibers { .. }
-                | FilterParams::SetAlpha { .. }
-                | FilterParams::AlphaCurve { .. }
-                | FilterParams::AlphaToColor
-                | FilterParams::ClampAlpha { .. }
-                | FilterParams::ThresholdAlpha { .. }
-                | FilterParams::FillHoles { .. }
-                | FilterParams::HdrToning(_)
-                | FilterParams::Percentile(_)
-                | FilterParams::ChannelNoise(_)
-                | FilterParams::Convolution(_)
-                | FilterParams::Average
-        )
+        // Astro and infrared filters measure and position by the whole canvas; a selection only
+        // masks them.
+        astro::is_astro(self)
+            || infrared::is_infrared(self)
+            || matches!(
+                self,
+                FilterParams::Clouds { .. }
+                    | FilterParams::Fibers { .. }
+                    | FilterParams::SetAlpha { .. }
+                    | FilterParams::AlphaCurve { .. }
+                    | FilterParams::AlphaToColor
+                    | FilterParams::ClampAlpha { .. }
+                    | FilterParams::ThresholdAlpha { .. }
+                    | FilterParams::FillHoles { .. }
+                    | FilterParams::HdrToning(_)
+                    | FilterParams::Percentile(_)
+                    | FilterParams::ChannelNoise(_)
+                    | FilterParams::Convolution(_)
+                    | FilterParams::Average
+            )
     }
 
     /// Human-readable name.
@@ -797,6 +823,17 @@ impl FilterParams {
             FilterParams::ClampAlpha { .. } => "Clamp Alpha",
             FilterParams::ThresholdAlpha { .. } => "Threshold Alpha",
             FilterParams::FillHoles { .. } => "Fill Holes",
+            FilterParams::RemoveColorCast(c) => match c.color {
+                astro::CastColor::Green => "Remove Green Cast",
+                astro::CastColor::Magenta => "Remove Magenta Cast",
+            },
+            FilterParams::SyntheticGreen(_) => "Synthetic Green",
+            FilterParams::PixelExpression(_) => "Pixel Expression",
+            FilterParams::BackgroundExtraction(_) => "Remove Background Gradient",
+            FilterParams::AstroStretch(_) => "Stretch",
+            FilterParams::SwapChannels(_) => "Swap Channels",
+            FilterParams::InfraredWhiteBalance(_) => "Infrared White Balance",
+            FilterParams::InfraredFalseColor(_) => "Infrared False Colour",
             FilterParams::DeInterlace { .. } => "De-Interlace",
             FilterParams::NtscColors => "NTSC Colors",
             FilterParams::FilterGallery { effects } => match effects.as_slice() {
@@ -1065,6 +1102,14 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::DeInterlace { eliminate_even, interpolate } => video::deinterlace(src, out, ctx, *eliminate_even, *interpolate),
         FilterParams::NtscColors => video::ntsc(src, out, ctx),
         FilterParams::FilterGallery { effects } => artistic_fx::run(effects, src, out, ctx),
+        FilterParams::RemoveColorCast(_)
+        | FilterParams::SyntheticGreen(_)
+        | FilterParams::PixelExpression(_)
+        | FilterParams::BackgroundExtraction(_)
+        | FilterParams::AstroStretch(_) => astro::kernel(params, src, out, ctx).unwrap_or_else(|| src.crop(out)),
+        FilterParams::SwapChannels(_) | FilterParams::InfraredWhiteBalance(_) | FilterParams::InfraredFalseColor(_) => {
+            infrared::kernel(params, src, out, ctx).unwrap_or_else(|| src.crop(out))
+        }
     }
 }
 
@@ -1420,6 +1465,11 @@ fn apply_tiled_with_impl(
         (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
         _ => None,
     };
+    // Whole-image astro models (background, automatic stretch, expression statistics) are
+    // fitted once from the canvas; tiles only read them.
+    let astro = shared.as_ref().and_then(|src| astro::Prepared::new(params, src, &ctx));
+    // Infrared white balance gains, likewise measured once.
+    let infrared = shared.as_ref().and_then(|src| infrared::Prepared::new(params, src, &ctx));
     if ctl.cancelled() {
         return None;
     }
@@ -1507,6 +1557,8 @@ fn apply_tiled_with_impl(
             }
         };
         let Some(mut data) = (match (&shape, &radial) {
+            _ if astro.is_some() => astro.as_ref().map(|a| a.run(src, *t, &ctx)),
+            _ if infrared.is_some() => infrared.as_ref().map(|i| i.run(src, *t, &ctx)),
             _ if gallery.is_some() => gallery.as_ref().map(|g| g.run(src, *t, &ctx)),
             (Some(shape), _) => shape.checked_run(src, *t, &ctx, ctl),
             (None, Some(plan)) => match plan.filter(src, *t, &ctx, ctl) {
