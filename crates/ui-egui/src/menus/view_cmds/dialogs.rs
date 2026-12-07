@@ -1589,6 +1589,13 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         "file.astro.stack" => Some(Ok(json!({"dialog": crate::dialogs::astro_stack_dialog::open(app).value().to_string()}))),
+        photocraft_engine::astro_cmds::INSTALL_NOISE_MODEL => Some(app.pick_file_bytes_filtered(&["safetensors"], |app, path, _bytes| {
+            let reply = app.run(photocraft_engine::astro_cmds::INSTALL_NOISE_MODEL, json!({"path": path}))?;
+            let runs_on = reply.get("runsOn").and_then(Value::as_str).unwrap_or("CPU");
+            app.ui.status = crate::i18n::fmt(tl!("Installed the noise model; it runs on {device}"), &[("device", runs_on)]);
+            app.ui.status_error = false;
+            Ok(reply)
+        })),
         "file.export.dataSetsAsFiles" if cfg!(target_arch = "wasm32") => Some(Err(tl!("Data Sets as Files is unavailable on the web").to_string())),
         "file.automate.batch" if crate::actions::selected_action(app).is_none() => Some(Err("record an action in the Actions panel first".into())),
         _ if is_form(id) => {

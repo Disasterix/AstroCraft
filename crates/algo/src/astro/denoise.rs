@@ -10,6 +10,9 @@
 //! In RGB the luminance and the colour differences (each channel minus the luminance) are
 //! treated separately: `amount` applies to luminance and `color_amount` to colour, whose noise
 //! is usually the more objectionable. The filter works on linear or stretched data.
+//!
+//! The learned method ([`DenoiseMethod::Learned`]) runs a trained network instead
+//! ([`super::learned`]), on each colour channel apart; it was trained on linear data.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,11 +21,26 @@ use super::plane::{Plane, convolve, median_of};
 use crate::Ctx;
 use crate::image::Image;
 
+/// How Noise Reduction removes the noise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DenoiseMethod {
+    /// Multiscale wavelet thresholding (this module).
+    #[default]
+    Wavelet,
+    /// The trained network loaded with [`super::learned::load`], on each colour channel apart;
+    /// only `amount` applies. Without a loaded model the image is left as it is.
+    Learned,
+}
+
 /// Noise Reduction parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoiseReduction {
-    /// 0–1: how far luminance noise is removed.
+    /// Wavelet unless set (filters saved before the learned method read as wavelet).
+    #[serde(default)]
+    pub method: DenoiseMethod,
+    /// 0–1: how far luminance noise is removed (with the learned method, all noise).
     pub amount: f32,
     /// 0.5–10: the shrink, in noise sigmas; higher removes more, and fainter detail with it.
     pub threshold: f32,
@@ -35,7 +53,7 @@ pub struct NoiseReduction {
 
 impl Default for NoiseReduction {
     fn default() -> Self {
-        NoiseReduction { amount: 0.8, threshold: 3.0, scales: 4.0, color_amount: 1.0 }
+        NoiseReduction { method: DenoiseMethod::Wavelet, amount: 0.8, threshold: 3.0, scales: 4.0, color_amount: 1.0 }
     }
 }
 
@@ -80,6 +98,14 @@ pub(crate) fn render(p: &NoiseReduction, src: &Image, ctx: &Ctx) -> Option<Image
     let cc = colour_channels(src, ctx)?;
     let mut out = src.clone();
     let n = src.ch;
+    if p.method == DenoiseMethod::Learned {
+        let model = super::learned::loaded()?;
+        for c in 0..cc {
+            let clean = model.denoise(&Plane::channel(src, c), p.amount);
+            out.data.chunks_exact_mut(n).zip(&clean.data).for_each(|(px, v)| px[c] = *v);
+        }
+        return Some(out);
+    }
     if cc == 1 {
         let g = denoise_plane(&Plane::channel(src, 0), p.scales, p.threshold, p.amount);
         out.data.chunks_exact_mut(n).zip(&g.data).for_each(|(px, v)| px[0] = *v);

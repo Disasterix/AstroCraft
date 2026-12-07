@@ -214,6 +214,22 @@ fn started_in_the_background_the_stack_opens_when_the_job_ends() {
 }
 
 #[test]
+fn a_reference_outside_the_frames_sets_the_grid_but_is_not_stacked() {
+    let set = write_set(&[(0.0, 0.0, "L", NIGHT, None), (3.0, -2.0, "L", NIGHT, Some(60))]);
+    let (reference, other) = (set.paths[0].to_string_lossy().into_owned(), set.paths[1].to_string_lossy().into_owned());
+    let mut s = crate::session();
+    let report = s.execute(STACK, json!({"files": [other], "reference": reference})).unwrap();
+    let frames = report["frames"].as_array().unwrap();
+    let entry = |p: &str| frames.iter().find(|f| f["path"] == p).unwrap();
+    assert_eq!((entry(&reference)["used"].clone(), entry(&other)["used"].clone()), (json!(false), json!(true)), "{report}");
+    let stacked = layer_values(&s, &report, "L (1 frames)");
+    // The one frame, moved onto the reference's grid: its trail (row 60 in its own frame) is
+    // where the reference sees that sky, 2 rows lower, and the reference's own data is absent.
+    let row = |y: usize| stacked[y * SIZE + 20..y * SIZE + 140].iter().sum::<f32>() / 120.0;
+    assert!(row(62) > row(50) + 0.3, "the stacked frame's trail, moved onto the grid: {} vs {}", row(62), row(50));
+}
+
+#[test]
 fn too_few_frames_and_unreadable_files_are_reported() {
     let mut s = crate::session();
     assert!(s.execute(STACK, json!({"files": []})).is_err());
@@ -224,4 +240,107 @@ fn too_few_frames_and_unreadable_files_are_reported() {
     let report = s.execute(STACK, json!({"files": list})).unwrap();
     assert_eq!(report["failed"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["groups"][0]["frames"], 2);
+}
+
+/// Vignetting: full light in the middle, half in the corners.
+fn vignette(x: usize, y: usize) -> f32 {
+    let c = SIZE as f32 / 2.0;
+    let r2 = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)) / (2.0 * c * c);
+    1.0 - 0.5 * r2
+}
+
+/// The sensor's own signal in a dark exposure: a glow rising to the right, and hot pixels.
+fn dark_signal(x: usize, y: usize) -> f32 {
+    let hot = if (x * 7 + y * 13).is_multiple_of(211) { 0.4 } else { 0.0 };
+    0.03 + 0.08 * x as f32 / SIZE as f32 + hot
+}
+
+/// The mean sky (away from stars) in the square of side 24 at `(x0, y0)`.
+fn sky_mean(values: &[f32], x0: usize, y0: usize) -> f32 {
+    let field = stars();
+    let sky: Vec<f32> = (y0..y0 + 24)
+        .flat_map(|y| (x0..x0 + 24).map(move |x| (x, y)))
+        .filter(|&(x, y)| field.iter().all(|&(sx, sy, _)| (x as f32 - sx).hypot(y as f32 - sy) > 7.0))
+        .map(|(x, y)| values[y * SIZE + x])
+        .collect();
+    sky.iter().sum::<f32>() / sky.len() as f32
+}
+
+#[test]
+fn darks_and_flats_take_out_the_sensor_glow_and_the_vignetting() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = |name: &str| {
+        let d = dir.path().join(name);
+        std::fs::create_dir(&d).unwrap();
+        d
+    };
+    let (lights, darks, flats) = (sub("lights"), sub("darks"), sub("flats"));
+    let noise = |x: usize, y: usize, seed: u32| 0.004 * hash(x, y, seed);
+    let shifts = [(0.0, 0.0), (2.0, 1.0), (-1.0, 2.0), (1.0, -2.0), (-2.0, -1.0)];
+    for (k, &(dx, dy)) in shifts.iter().enumerate() {
+        let sky = frame(dx, dy, 300 + k as u32, None);
+        let data: Vec<f32> = (0..SIZE * SIZE).map(|i| sky[i] * vignette(i % SIZE, i / SIZE) + dark_signal(i % SIZE, i / SIZE)).collect();
+        write_fits(&lights.join(format!("light{k}.fits")), &data, &[("FILTER", "L"), ("DATE-OBS", NIGHT)]);
+    }
+    for k in 0..5u32 {
+        let data: Vec<f32> = (0..SIZE * SIZE).map(|i| dark_signal(i % SIZE, i / SIZE) + noise(i % SIZE, i / SIZE, 400 + k)).collect();
+        write_fits(&darks.join(format!("dark{k}.fits")), &data, &[]);
+    }
+    for (k, level) in [0.4f32, 0.5, 0.6].into_iter().enumerate() {
+        let data: Vec<f32> = (0..SIZE * SIZE).map(|i| level * vignette(i % SIZE, i / SIZE) + noise(i % SIZE, i / SIZE, 500 + k as u32)).collect();
+        write_fits(&flats.join(format!("flat{k}.fits")), &data, &[]);
+    }
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let mut s = crate::session();
+    let first = path(&lights.join("light0.fits"));
+    let plain = s.execute(STACK, json!({"folder": path(&lights), "reference": first})).unwrap();
+    let calibrated = s.execute(STACK, json!({"folder": path(&lights), "reference": first, "darks": path(&darks), "flats": path(&flats)})).unwrap();
+    assert_eq!(calibrated["calibration"], json!({"bias": 0, "darks": 5, "flats": 3}), "{calibrated}");
+    let (plain, calibrated) = (layer_values(&s, &plain, "L (5 frames)"), layer_values(&s, &calibrated, "L (5 frames)"));
+    // Corners against the middle, and the left edge against the right.
+    let (mid, corner, left, right) = ((68, 68), (6, 6), (6, 68), (130, 68));
+    let ratio = |v: &[f32], a: (usize, usize), b: (usize, usize)| sky_mean(v, a.0, a.1) / sky_mean(v, b.0, b.1);
+    let flat_glow = |v: &[f32]| ((ratio(v, corner, mid) - 1.0).abs(), (ratio(v, right, left) - 1.0).abs());
+    let (plain_vignette, plain_glow) = flat_glow(&plain);
+    let (vignette_left, glow_left) = flat_glow(&calibrated);
+    assert!(vignette_left < 0.05 && vignette_left < plain_vignette / 4.0, "the vignetting is gone: {vignette_left} (was {plain_vignette})");
+    assert!(glow_left < 0.05 && glow_left < plain_glow / 4.0, "the glow is gone: {glow_left} (was {plain_glow})");
+}
+
+#[test]
+fn calibration_frames_of_another_size_are_refused() {
+    use photocraft_raw::testgen::DngSpec;
+    let set = write_set(&[(0.0, 0.0, "L", NIGHT, None), (1.0, 1.0, "L", NIGHT, None)]);
+    let dir = tempfile::tempdir().unwrap();
+    let flat = dir.path().join("flat.dng");
+    std::fs::write(&flat, DngSpec::cfa(SIZE, SIZE, vec![30_000; SIZE * SIZE]).build()).unwrap();
+    let mut s = crate::session();
+    let err = s.execute(STACK, json!({"files": files(&set), "flats": flat.to_string_lossy()})).unwrap_err();
+    assert!(err.to_string().contains("same camera"), "{err}");
+}
+
+#[test]
+fn camera_raws_stack_as_linear_sensor_data() {
+    use photocraft_raw::testgen::DngSpec;
+    let dir = tempfile::tempdir().unwrap();
+    let (w, h) = (2 * SIZE, 2 * SIZE);
+    let mut paths = Vec::new();
+    for (k, (dx, dy)) in [(0.0, 0.0), (2.0, 1.0), (-1.0, 2.0)].into_iter().enumerate() {
+        // The field as an RGGB mosaic: every sensor cell sees the frame's value.
+        let grey = frame(dx, dy, 600 + k as u32, None);
+        let data: Vec<u16> = (0..w * h).map(|i| (grey[(i / w / 2) * SIZE + (i % w) / 2] * 60_000.0) as u16).collect();
+        let path = dir.path().join(format!("frame{k}.dng"));
+        std::fs::write(&path, DngSpec::cfa(w, h, data).build()).unwrap();
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let mut s = crate::session();
+    let report = s.execute(STACK, json!({"files": paths, "reference": paths[0]})).unwrap();
+    assert_eq!((report["width"].clone(), report["height"].clone()), (json!(SIZE), json!(SIZE)), "one pixel per 2×2 cell: {report}");
+    let doc = &s.docs[report["document"].as_u64().unwrap() as usize].doc;
+    assert_eq!(doc.mode, ColorMode::Rgb);
+    let stacked = layer_values(&s, &report, &doc.layers[0].name);
+    // Linear: the sky stays near its 0.1 share of full scale; a developed raw's tone curve
+    // would lift it several times.
+    let sky = sky_mean(&stacked, 68, 68);
+    assert!((0.05..0.15).contains(&sky), "linear sky level: {sky}");
 }

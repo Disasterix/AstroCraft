@@ -6,7 +6,6 @@
 //! `clamp`, a result is kept within the range of the four nearest frame pixels, which removes
 //! the dark and bright rings. Output pixels that fall outside the frame are NaN: "no data".
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::Grid;
@@ -72,7 +71,7 @@ pub fn warp(src: &Plane, to_src: &Transform, grid: Grid, kernel: Interpolation, 
     }
     let r = kernel.radius();
     let at = |x: i64, y: i64| src.data[(y.clamp(0, sh - 1) * sw + x.clamp(0, sw - 1)) as usize];
-    data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    crate::astro::par::for_chunks(&mut data, w, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
             let Some((u, v)) = to_src.apply(x0 + x as f64, y0 + y as f64) else { continue };
             if !(u >= -0.5 && v >= -0.5 && u <= sw as f64 - 0.5 && v <= sh as f64 - 0.5) {

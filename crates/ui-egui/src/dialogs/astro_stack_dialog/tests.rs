@@ -55,7 +55,12 @@ fn the_form_maps_to_the_command_and_its_schema_accepts_it() {
     set(&mut h, id, "reference", json!("n2/c.fits"));
     set(&mut h, id, "subset", json!("even"));
     set(&mut h, id, "keepPercent", json!(80));
+    // Calibration: a folder of darks, a listed master flat, no bias.
+    set(&mut h, id, "darks", json!({"files": [], "folder": "darks", "useFolder": true}));
+    set(&mut h, id, "flats", json!({"files": ["masterflat.fits"], "folder": "", "useFolder": false}));
     let p = command_params(fields(&h, id)).unwrap();
+    assert_eq!((&p["darks"], &p["flats"]), (&json!("darks"), &json!(["masterflat.fits"])));
+    assert!(p.get("bias").is_none(), "no bias frames named, none sent");
     assert_eq!(p["reference"], "n2/c.fits");
     assert_eq!(p["subset"], "even");
     assert_eq!(p["files"].as_array().map(Vec::len), Some(3));

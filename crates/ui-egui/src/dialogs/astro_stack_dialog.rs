@@ -1,6 +1,7 @@
 //! File › Astro › Stack Frames…: a hosted form over `file.astro.stack`. The frames (a list or a
-//! folder) and the reference come first; the grouping, alignment and integration choices follow in
-//! three groups that can be folded away. OK starts the stack as a background job: the status bar
+//! folder) and the reference come first; the calibration frames (bias, darks and flats: each a
+//! folder, a list or one master file), alignment and integration choices follow in three groups
+//! that can be folded away. OK starts the stack as a background job: the status bar
 //! shows its progress and it can be cancelled; the result opens as a new document.
 
 use std::path::{Path, PathBuf};
@@ -81,6 +82,10 @@ fn rows(open_files: Vec<PathBuf>) -> Vec<Param> {
             "all",
         ),
         Param::new("keepPercent", tl!("Keep the best (%)"), ParamKind::range(1.0, 100.0, 100.0, SliderScale::Linear)).decimals(0),
+        Param::group(tl!("Calibration")),
+        Param::files("bias", tl!("Bias frames")).folder_mode(true),
+        Param::files("darks", tl!("Dark frames")).folder_mode(true),
+        Param::files("flats", tl!("Flat frames")).folder_mode(true),
         Param::group(tl!("Alignment")),
         choice(
             "transform",
@@ -175,10 +180,15 @@ fn open_files(app: &PhotocraftApp) -> Vec<PathBuf> {
     app.session.documents().iter().filter_map(|d| d.path.clone()).map(PathBuf::from).collect()
 }
 
-/// The paths in the list (in Folder mode, the folder's images as the host listed them).
+/// The light frames in the list (in Folder mode, the folder's images as the host listed them).
 fn listed(fields: &DialogFields) -> Vec<String> {
+    paths(fields, "files")
+}
+
+/// The paths in the list of files row `key`.
+fn paths(fields: &DialogFields, key: &str) -> Vec<String> {
     fields
-        .list("files")
+        .list(key)
         .unwrap_or_default()
         .iter()
         .filter_map(|v| match v {
@@ -199,6 +209,16 @@ fn frames(fields: &DialogFields) -> Option<(&'static str, Value)> {
     (list.len() >= 2).then(|| ("files", json!(list)))
 }
 
+/// A calibration row's frames, as the command takes them: the folder (in Folder mode) or the
+/// listed files; `None` when it names none.
+fn calibration(fields: &DialogFields, key: &str) -> Option<Value> {
+    if fields.bool(&format!("{key}.useFolder")).unwrap_or(false) {
+        return fields.text(&format!("{key}.folder")).filter(|f| !f.is_empty()).map(|f| json!(f));
+    }
+    let list = paths(fields, key);
+    (!list.is_empty()).then(|| json!(list))
+}
+
 /// The command's parameters from the form.
 pub(crate) fn command_params(fields: &DialogFields) -> Option<Value> {
     let (key, frames) = frames(fields)?;
@@ -217,6 +237,11 @@ pub(crate) fn command_params(fields: &DialogFields) -> Option<Value> {
     for key in ["clamp", "rejectionMap", "coverageMap"] {
         if let Some(v) = fields.bool(key) {
             p.insert(key.to_owned(), json!(v));
+        }
+    }
+    for key in ["bias", "darks", "flats"] {
+        if let Some(v) = calibration(fields, key) {
+            p.insert(key.to_owned(), v);
         }
     }
     if let Some(reference) = fields.text("reference").filter(|r| *r != AUTO && !r.is_empty()) {

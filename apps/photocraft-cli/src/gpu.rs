@@ -54,6 +54,7 @@ impl GpuPolicy {
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         if self.enabled {
             h.enable_gpu();
+            photocraft_automation::gpu::use_gpu_for_learned_denoise();
         }
         #[cfg(any(not(feature = "gpu"), target_arch = "wasm32"))]
         if self.enabled {
@@ -64,7 +65,12 @@ impl GpuPolicy {
     /// Create an optional boxed renderer under this policy.
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     pub(crate) fn create_renderer(&self) -> Option<Box<dyn BandRenderer>> {
-        if self.enabled { Some(Box::new(photocraft_automation::gpu::GpuRenderer::lazy())) } else { None }
+        if !self.enabled {
+            return None;
+        }
+        // The learned Noise Reduction follows the same policy.
+        photocraft_automation::gpu::use_gpu_for_learned_denoise();
+        Some(Box::new(photocraft_automation::gpu::GpuRenderer::lazy()))
     }
 
     #[cfg(any(not(feature = "gpu"), target_arch = "wasm32"))]

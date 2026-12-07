@@ -2,8 +2,7 @@
 //! separable convolution with clamped edges (also with holes, for the à trous wavelet
 //! transform), Gaussian kernels and a sampled median.
 
-use rayon::prelude::*;
-
+use super::par::for_chunks;
 use super::stats::luminance;
 use crate::image::Image;
 
@@ -31,7 +30,7 @@ impl Plane {
     /// A plane of the same size from `f(i)` for every sample index.
     pub(crate) fn with_fn(&self, f: impl Fn(usize) -> f32 + Sync) -> Plane {
         let mut data = vec![0.0; self.data.len()];
-        data.par_iter_mut().enumerate().for_each(|(i, v)| *v = f(i));
+        for_chunks(&mut data, 4096, |k, chunk| chunk.iter_mut().enumerate().for_each(|(i, v)| *v = f(k * 4096 + i)));
         Plane { w: self.w, h: self.h, data }
     }
 }
@@ -51,7 +50,7 @@ pub(crate) fn convolve(p: &Plane, k: &[f32], step: usize) -> Plane {
     let r = (k.len() / 2) as isize;
     let offset = |i: usize| (i as isize - r) * step as isize;
     let mut tmp = vec![0.0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    for_chunks(&mut tmp, w, |y, row| {
         let src = &p.data[y * w..(y + 1) * w];
         for (x, out) in row.iter_mut().enumerate() {
             let mut s = 0.0;
@@ -63,7 +62,7 @@ pub(crate) fn convolve(p: &Plane, k: &[f32], step: usize) -> Plane {
         }
     });
     let mut out = vec![0.0f32; w * h];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    for_chunks(&mut out, w, |y, row| {
         for (i, kv) in k.iter().enumerate() {
             let yy = (y as isize + offset(i)).clamp(0, h as isize - 1) as usize;
             let src = &tmp[yy * w..(yy + 1) * w];

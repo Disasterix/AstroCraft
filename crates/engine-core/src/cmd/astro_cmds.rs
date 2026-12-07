@@ -9,7 +9,10 @@
 //!   vignetting).
 //! * `filter.astro.stretch`: Stretch, for linear data (automatic, midtones or arcsinh).
 //! * `filter.astro.deconvolution`: Deconvolution (Richardson–Lucy with a measured star PSF).
-//! * `filter.astro.noiseReduction`: Noise Reduction (multiscale wavelet thresholding).
+//! * `filter.astro.noiseReduction`: Noise Reduction (multiscale wavelet thresholding, or a
+//!   trained network: the learned method).
+//! * `filter.astro.installNoiseModel`: Install Noise Model, the learned method's model file
+//!   ([`crate::learned_models`]).
 //!
 //! Photoshop has no such filters, so the ids are our own and the menu is Filter › Astro. They run
 //! through [`crate::filters::run_filter`] like every other filter (selection, smart filters, Last
@@ -17,8 +20,8 @@
 
 use photocraft_algo::FilterParams;
 use photocraft_algo::astro::{
-    AreaMask, Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Deconvolution, Expression, GreenMethod, NoiseReduction,
-    OiiiSource, Palette, PsfSource, RemoveCast, SampleAreas, Stretch, StretchMethod, SyntheticGreen,
+    AreaMask, Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Deconvolution, DenoiseMethod, Expression, GreenMethod,
+    NoiseReduction, OiiiSource, Palette, PsfSource, RemoveCast, SampleAreas, Stretch, StretchMethod, SyntheticGreen,
 };
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -34,6 +37,7 @@ pub const BACKGROUND_EXTRACTION: &str = "filter.astro.backgroundExtraction";
 pub const STRETCH: &str = "filter.astro.stretch";
 pub const DECONVOLUTION: &str = "filter.astro.deconvolution";
 pub const NOISE_REDUCTION: &str = "filter.astro.noiseReduction";
+pub const INSTALL_NOISE_MODEL: &str = "filter.astro.installNoiseModel";
 
 /// Every Filter › Astro command id.
 pub const IDS: [&str; 7] = [REMOVE_COLOR_CAST, SYNTHETIC_GREEN, PIXEL_EXPRESSION, BACKGROUND_EXTRACTION, STRETCH, DECONVOLUTION, NOISE_REDUCTION];
@@ -220,6 +224,7 @@ pub(crate) fn deconvolution(p: &Value) -> FilterParams {
 /// Noise Reduction parameters (lenient).
 pub(crate) fn noise_reduction(p: &Value) -> FilterParams {
     FilterParams::AstroNoiseReduction(NoiseReduction {
+        method: if word(p, "method") == "learned" { DenoiseMethod::Learned } else { DenoiseMethod::Wavelet },
         amount: num(p, "amount", 0.8, 0.0, 1.0),
         threshold: num(p, "threshold", 3.0, 0.5, 10.0),
         scales: num(p, "scales", 4.0, 1.0, 6.0),
@@ -270,6 +275,10 @@ fn run(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     validate(id, p)?;
     if let Err(why) = enabled_for(s, id) {
         return Err(EngineError::Other(why));
+    }
+    // The learned method needs its model: refuse now rather than leave the image as it is.
+    if id == NOISE_REDUCTION && word(p, "method") == "learned" {
+        crate::learned_models::ensure_loaded().map_err(EngineError::Other)?;
     }
     if id == BACKGROUND_EXTRACTION && sample_areas(p) != SampleAreas::Auto {
         let mut prepared = p.clone();
@@ -355,10 +364,24 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Noise Reduction…",
             menu: &["Filter", "Astro"],
             shortcut: None,
-            params: r##"{"amount":0..1=0.8,"threshold":0.5..10=3,"scales":1..6=4,"colorAmount":0..1=1} (multiscale wavelet noise reduction, measuring the noise from the image; linear or stretched data. amount: luminance noise; colorAmount: colour noise (RGB); threshold in noise sigmas, higher removes more; scales: 1 for pixel-level noise up to 6 for blotches of about 64 pixels)"##,
+            params: r##"{"method":"wavelet|learned"="wavelet","amount":0..1=0.8,"threshold":0.5..10=3,"scales":1..6=4,"colorAmount":0..1=1} (measures the noise from the image. wavelet: multiscale wavelet noise reduction, linear or stretched data; amount: luminance noise; colorAmount: colour noise (RGB); threshold in noise sigmas, higher removes more; scales: 1 for pixel-level noise up to 6 for blotches of about 64 pixels. learned: a trained network, for linear data before stretching, on each colour channel apart (on the GPU when there is one); only amount applies; needs a model installed with filter.astro.installNoiseModel)"##,
             enabled: |s| enabled_for(s, NOISE_REDUCTION),
             run: |s, p| run(s, NOISE_REDUCTION, p),
             journal: true,
+        },
+        CommandSpec {
+            id: INSTALL_NOISE_MODEL,
+            label: "Install Noise Model…",
+            menu: &["Filter", "Astro"],
+            shortcut: None,
+            params: r##"{"path":str} (a model file (.safetensors) for Noise Reduction's learned method: checked, copied into the app's Models folder next to the other settings and loaded; replaces the model installed before. Reply: installed (the copy's path), runsOn (the GPU's name, or CPU and why))"##,
+            enabled: |_| Ok(()),
+            run: |_, p| {
+                let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let path = path.ok_or_else(|| EngineError::BadParams { cmd: INSTALL_NOISE_MODEL.into(), msg: "`path` names the model file".into() })?;
+                crate::learned_models::install(path).map_err(EngineError::Other)
+            },
+            journal: false,
         },
     ]
 }

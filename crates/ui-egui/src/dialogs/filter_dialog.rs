@@ -233,8 +233,9 @@ pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
 
 /// Whether `command` opens a schema dialog.
 pub fn has_dialog(command: &str) -> bool {
-    // The Filter Gallery has its own full-window dialog (gallery_ui).
-    if command == "filter.filterGallery" {
+    // The Filter Gallery has its own full-window dialog (gallery_ui); Install Noise Model asks for
+    // its file with the picker (it isn't a filter: no preview).
+    if command == "filter.filterGallery" || command == photocraft_engine::astro_cmds::INSTALL_NOISE_MODEL {
         return false;
     }
     (command.starts_with("filter.")

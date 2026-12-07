@@ -30,6 +30,7 @@ pub mod hidden_target;
 pub mod hooks;
 pub mod inspect;
 pub mod installed_profiles;
+pub mod learned_models;
 pub mod jobs;
 pub mod keymap_defs;
 pub mod layer_place;

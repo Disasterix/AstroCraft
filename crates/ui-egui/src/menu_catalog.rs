@@ -664,6 +664,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Filter", "Astro"], "---", None, "---"),
     (&["Filter", "Astro"], "Deconvolution…", None, "filter.astro.deconvolution"),
     (&["Filter", "Astro"], "Noise Reduction…", None, "filter.astro.noiseReduction"),
+    (&["Filter", "Astro"], "Install Noise Model…", None, "filter.astro.installNoiseModel"),
     (&["Filter", "Astro"], "---", None, "---"),
     (&["Filter", "Astro"], "Synthetic Green…", None, "filter.astro.syntheticGreen"),
     (&["Filter", "Astro"], "Pixel Expression…", None, "filter.astro.pixelExpression"),

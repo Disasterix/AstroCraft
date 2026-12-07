@@ -44,6 +44,8 @@
 pub mod bounds;
 mod camera_raw;
 mod camera_raw_tone;
+#[cfg(not(target_arch = "wasm32"))]
+mod denoise;
 mod fx;
 pub mod health;
 pub mod plan;
@@ -62,6 +64,8 @@ use photocraft_raster::{Surface, Tile};
 
 pub use camera_raw::{CAMERA_RAW_SHADER, CameraRawDevelop};
 pub use camera_raw_tone::{CAMERA_RAW_FILTERS_SHADER, CAMERA_RAW_TONE_SHADER};
+#[cfg(not(target_arch = "wasm32"))]
+pub use denoise::{DENOISE_SHADER, GpuDenoiser, use_gpu_for_learned_denoise};
 pub use health::{DeviceHealth, Fault};
 pub use plan::{Kernel, Plan, Role, Unsupported, plan};
 pub use timing::{GpuTimer, GpuTiming};

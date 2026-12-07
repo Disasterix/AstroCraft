@@ -21,7 +21,6 @@ pub mod transform;
 #[cfg(test)]
 mod tests;
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::plane::median_of;
@@ -129,7 +128,7 @@ pub fn output_area(ref_w: usize, ref_h: usize, frames: &[(Transform, usize, usiz
 /// NaN where it has no data), all of `len` samples.
 pub fn combine_rows(frames: &[&[f32]], scales: &[FrameScale], p: &Integration, len: usize) -> Vec<Combined> {
     let mut out = vec![Combined::default(); len];
-    out.par_chunks_mut(4096).enumerate().for_each(|(chunk, dst)| {
+    crate::astro::par::for_chunks(&mut out, 4096, |chunk, dst| {
         let mut values: Vec<(f32, f32)> = Vec::with_capacity(frames.len());
         for (k, px) in dst.iter_mut().enumerate() {
             let i = chunk * 4096 + k;

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::stack_cmds::{card, collect_files, luminance, open_bytes, session_of};
+use super::stack_cmds::{card, collect_files, exif_date, luminance, open_bytes, session_of};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -58,14 +58,6 @@ struct Measure {
     noise: f32,
     clipped: f32,
     quality: f32,
-}
-
-/// An EXIF date ("2021:01:14 21:03:55") as a FITS-style one ("2021-01-14T21:03:55").
-fn exif_date(d: &str) -> String {
-    match d.get(..19).filter(|s| s.is_ascii()).map(str::as_bytes) {
-        Some(b) if b[4] == b':' && b[7] == b':' => format!("{}-{}-{}T{}", &d[0..4], &d[5..7], &d[8..10], &d[11..19]),
-        _ => d.to_owned(),
-    }
 }
 
 fn card_num(cards: &[(String, String)], keys: &[&str]) -> Option<f64> {

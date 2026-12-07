@@ -688,6 +688,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
         || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
+        || learned_model_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
         || params_contain_ambient_path(id, params)
     {
@@ -745,6 +746,12 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
+}
+
+/// Installing a model reads the named file and writes the app's Models folder; the learned noise
+/// reduction loads its model from that folder. Neither is inside the automation roots.
+fn learned_model_may_read_ambient(id: &str, params: &Value) -> bool {
+    id == "filter.astro.installNoiseModel" || (id == "filter.astro.noiseReduction" && params.get("method").and_then(Value::as_str) == Some("learned"))
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {

@@ -29,6 +29,9 @@ use photocraft_doc::{Document, Layer};
 use photocraft_geom::{Rect, Size};
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
+use calibrate::{Masters, Sources, open_calibrated};
+
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -66,6 +69,8 @@ enum Weights {
 struct Settings {
     files: Vec<String>,
     reference: Option<String>,
+    /// The reference is not among the frames: it is opened to align to, but not stacked.
+    reference_only: bool,
     group_by: GroupBy,
     separate_sessions: bool,
     subset: Subset,
@@ -119,9 +124,16 @@ fn settings(p: &Value) -> Result<Settings> {
         Rejection::MinMax => (1.0, 1.0),
         _ => (4.0, 3.0),
     };
+    let mut files = collect_files(p)?;
+    let reference = p.get("reference").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_owned);
+    let reference_only = reference.as_ref().is_some_and(|r| !files.contains(r));
+    if let Some(r) = reference.as_ref().filter(|_| reference_only) {
+        files.push(r.clone());
+    }
     Ok(Settings {
-        files: collect_files(p)?,
-        reference: p.get("reference").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_owned),
+        files,
+        reference,
+        reference_only,
         group_by: if word(p, "groupBy") == "all" { GroupBy::All } else { GroupBy::Filter },
         separate_sessions: word(p, "sessions") == "separate",
         subset: match word(p, "subset") {
@@ -182,8 +194,45 @@ pub(crate) fn open(path: &str) -> Result<Opened> {
     open_bytes(path, &crate::file_cmds::read_file(path)?)
 }
 
-/// [`open`] for the file's bytes, already read.
+/// An EXIF date ("2021:01:14 21:03:55") as a FITS-style one ("2021-01-14T21:03:55").
+pub(crate) fn exif_date(d: &str) -> String {
+    match d.get(..19).filter(|s| s.is_ascii()).map(str::as_bytes) {
+        Some(b) if b[4] == b':' && b[7] == b':' => format!("{}-{}-{}T{}", &d[0..4], &d[5..7], &d[8..10], &d[11..19]),
+        _ => d.to_owned(),
+    }
+}
+
+/// A camera raw as its linear sensor data: one RGB pixel per 2×2 Bayer cell, black level taken
+/// off and scaled to the white level, with no white balance, colour matrix or tone curve, so
+/// frames add up as light does. The camera's EXIF becomes FITS-style cards.
+fn open_raw(path: &str, bytes: &[u8]) -> Result<Opened> {
+    let lp = photocraft_io::raw::linear::linear_planes(bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let exif = photocraft_algo::exif::read(bytes);
+    let mut cards = Vec::new();
+    if let Some(d) = exif.date_taken.as_deref() {
+        cards.push(("DATE-OBS".to_owned(), exif_date(d)));
+    }
+    if let Some(t) = exif.exposure_time.filter(|v| v.is_finite() && *v > 0.0) {
+        cards.push(("EXPTIME".to_owned(), t.to_string()));
+    }
+    if let Some(iso) = exif.iso.filter(|v| v.is_finite() && *v > 0.0) {
+        cards.push(("ISOSPEED".to_owned(), iso.to_string()));
+    }
+    if let Some(model) = exif.model.or(lp.model) {
+        cards.push(("INSTRUME".to_owned(), model));
+    }
+    let (w, h) = (lp.width, lp.height);
+    let mode = if lp.planes.len() == 3 { ColorMode::Rgb } else { ColorMode::Grayscale };
+    let planes = lp.planes.into_iter().map(|data| Plane { w, h, data }).collect();
+    Ok(Opened { planes, mode, cards })
+}
+
+/// [`open`] for the file's bytes, already read. Camera raws are read as linear sensor data
+/// ([`open_raw`]), not developed.
 pub(crate) fn open_bytes(path: &str, bytes: &[u8]) -> Result<Opened> {
+    if photocraft_io::raw::is_raw(bytes) {
+        return open_raw(path, bytes);
+    }
     let name = crate::file_cmds::file_name(path);
     let doc = photocraft_io::import(&name, bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.document;
     let bad = |why: &str| EngineError::Other(format!("{path}: {why}"));
@@ -290,6 +339,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 fn stack(s: &mut Session, p: &Value) -> Result<Value> {
     let set = settings(p)?;
+    let calibration = Sources::from_params(p)?;
     if set.files.len() < 2 {
         return Err(EngineError::BadParams { cmd: STACK.into(), msg: "give at least two frames in `files` or a `folder` holding them".into() });
     }
@@ -297,7 +347,7 @@ fn stack(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         "Stack Frames",
         false,
-        move |ctx| integrate(&set, ctx),
+        move |ctx| integrate(&set, &calibration, ctx),
         |s, (doc, mut report): (Document, Value)| {
             let index = s.add_document(doc, None);
             report["document"] = json!(index);
@@ -306,25 +356,28 @@ fn stack(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// The stacking itself: the result document and the report (without its `document` index).
+/// Step 1 of [`integrate`]: every frame opened, calibrated and measured, with the colour mode of
+/// the first and the frames that could not be read.
 #[cfg(not(target_arch = "wasm32"))]
-fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Value)> {
-    // Progress: measuring takes the first 30 %, aligning the next 10 %, the groups the rest.
+fn measure_all(set: &Settings, masters: Option<&Masters>, ctx: &crate::jobs::JobCtx) -> Result<(Vec<Frame>, ColorMode, Vec<Value>)> {
     let total = set.files.len().max(1) as f32;
-    // 1. Open and measure every frame.
     let mut frames: Vec<Frame> = Vec::new();
     let mut mode = None;
     let mut failed: Vec<Value> = Vec::new();
     for (k, path) in set.files.iter().enumerate() {
         ctx.check()?;
         ctx.progress(0.3 * k as f32 / total, &format!("Measuring frame {} of {}", k + 1, set.files.len()));
-        let opened = match open(path) {
+        let mut opened = match open(path) {
             Ok(o) => o,
             Err(e) => {
                 failed.push(json!({"path": path, "error": e.to_string()}));
                 continue;
             }
         };
+        // Masters that don't fit the lights stop the stack: every frame would fail the same way.
+        if let Some(m) = masters {
+            m.apply(&mut opened.planes, path)?;
+        }
         if *mode.get_or_insert(opened.mode) != opened.mode {
             failed.push(json!({"path": path, "error": "a different colour mode from the first frame"}));
             continue;
@@ -342,6 +395,17 @@ fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Val
         frames.push(Frame { path: path.clone(), group, date, size: (lum.w, lum.h), info, quality, used: true, alignment: None, note: None });
     }
     let mode = mode.ok_or_else(|| EngineError::Other("no frame could be opened".into()))?;
+    Ok((frames, mode, failed))
+}
+
+/// The stacking itself: the result document and the report (without its `document` index).
+#[cfg(not(target_arch = "wasm32"))]
+fn integrate(set: &Settings, calibration: &Sources, ctx: &crate::jobs::JobCtx) -> Result<(Document, Value)> {
+    // Progress: measuring takes the first 30 %, aligning the next 10 %, the groups the rest.
+    // 0. Calibration masters, when bias, dark or flat frames are given.
+    let masters = Masters::build(calibration, ctx)?;
+    // 1. Open and measure every frame.
+    let (mut frames, mode, failed) = measure_all(set, masters.as_ref(), ctx)?;
 
     // 2. Groups, halves and the best share of each.
     let mut groups: Vec<String> = frames.iter().map(|f| f.group.clone()).collect();
@@ -375,6 +439,10 @@ fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Val
         Some(r) => frames.iter().position(|f| &f.path == r).ok_or_else(|| EngineError::BadParams { cmd: STACK.into(), msg: format!("the reference `{r}` is not among the frames") })?,
         None => (0..frames.len()).filter(|&i| frames[i].used).max_by(|&a, &b| frames[a].quality.total_cmp(&frames[b].quality)).ok_or_else(|| EngineError::Other("no frame left to stack".into()))?,
     };
+    if set.reference_only {
+        frames[reference].used = false;
+        frames[reference].note = Some("the reference only: aligned to, not stacked".into());
+    }
     if frames[reference].info.field.stars.len() < 6 {
         return Err(EngineError::Other(format!("the reference frame {} has too few stars to align to", frames[reference].path)));
     }
@@ -401,6 +469,9 @@ fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Val
 
     // 4. The result's grid, and each used frame resampled onto it.
     let (rw, rh) = frames[reference].size;
+    if !frames.iter().any(|f| f.used) {
+        return Err(EngineError::Other("no frame left to stack".into()));
+    }
     let placed: Vec<(Transform, usize, usize)> = frames.iter().filter(|f| f.used).filter_map(|f| Some((f.alignment?.transform, f.size.0, f.size.1))).collect();
     let grid = output_area(rw, rh, &placed, set.frame, MAX_SIDE);
     let (w, h) = (grid.w, grid.h);
@@ -427,7 +498,7 @@ fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Val
             ctx.check()?;
             ctx.progress(0.4 + 0.5 * placed_so_far as f32 / to_place, &format!("{g}: resampling frame {} of {}", spools.len() + 1, members.len()));
             placed_so_far += 1;
-            let opened = open(&frames[i].path)?;
+            let opened = open_calibrated(&frames[i].path, masters.as_ref())?;
             let warped: Vec<Plane> = opened.planes.iter().map(|pl| resample::warp(pl, &a.transform, grid, set.interpolation, set.clamp)).collect();
             spools.push(Spool::write(&warped)?);
             let info = &frames[i].info;
@@ -519,6 +590,7 @@ fn integrate(set: &Settings, ctx: &crate::jobs::JobCtx) -> Result<(Document, Val
         "groups": report_groups,
         "frames": report,
         "failed": failed,
+        "calibration": masters.as_ref().map(|m| m.report.clone()),
     });
     Ok((doc, report))
 }
@@ -553,12 +625,15 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Stack Frames…",
         menu: &["File", "Astro"],
         shortcut: None,
-        params: r##"{"files":[str]?,"folder":str?,"reference":str?,"groupBy":"filter|all"="filter","sessions":"together|separate"="together","subset":"all|odd|even"="all","keepPercent":1..100=100,"combine":"average|median"="average","weights":"noise|equal|quality"="noise","normalization":"scaled|additive|multiplicative|none"="scaled","rejection":"winsorized|sigma|linearFit|percentile|minMax|none"="winsorized","low":0..20?,"high":0..20?,"transform":"affine|similarity|projective"="affine","tolerance":0.5..20=2,"interpolation":"lanczos3|bicubic|bilinear|nearest"="lanczos3","clamp":bool=true,"frame":"reference|union|overlap"="reference","rejectionMap":bool=false,"coverageMap":bool=false} → {document,width,height,reference,groups,frames,failed} (aligns the frames in files and folder to the best one, or to reference, by their stars, and stacks them into a new 32-bit document with one layer per filter (FITS FILTER card; groupBy all for one). sessions separate stacks each night (DATE-OBS) apart. subset odd or even uses every other frame of each group, by time. keepPercent keeps the best frames by star sharpness, star count and noise. low/high are the rejection limits below and above: sigmas (winsorized, sigma, linearFit; default 4 and 3), a fraction of the median (percentile; 0.2 and 0.1) or a count (minMax; 1 and 1). weights noise favours cleaner frames. frame union covers every frame (a mosaic), overlap only where all frames overlap. clamp stops interpolation rings. The maps are hidden layers: the share of values rejected, and the share of frames covering each pixel)"##,
+        params: r##"{"files":[str]?,"folder":str?,"reference":str?,"groupBy":"filter|all"="filter","sessions":"together|separate"="together","subset":"all|odd|even"="all","keepPercent":1..100=100,"combine":"average|median"="average","weights":"noise|equal|quality"="noise","normalization":"scaled|additive|multiplicative|none"="scaled","rejection":"winsorized|sigma|linearFit|percentile|minMax|none"="winsorized","low":0..20?,"high":0..20?,"transform":"affine|similarity|projective"="affine","tolerance":0.5..20=2,"interpolation":"lanczos3|bicubic|bilinear|nearest"="lanczos3","clamp":bool=true,"frame":"reference|union|overlap"="reference","rejectionMap":bool=false,"coverageMap":bool=false,"bias":[str]|path?,"darks":[str]|path?,"flats":[str]|path?} → {document,width,height,reference,groups,frames,failed,calibration} (aligns the frames in files and folder to the best one, or to reference, by their stars (a reference that is not among them is only aligned to, not stacked, so stacks of different frames share one grid), and stacks them into a new 32-bit document with one layer per filter (FITS FILTER card; groupBy all for one). sessions separate stacks each night (DATE-OBS) apart. subset odd or even uses every other frame of each group, by time. keepPercent keeps the best frames by star sharpness, star count and noise. low/high are the rejection limits below and above: sigmas (winsorized, sigma, linearFit; default 4 and 3), a fraction of the median (percentile; 0.2 and 0.1) or a count (minMax; 1 and 1). weights noise favours cleaner frames. frame union covers every frame (a mosaic), overlap only where all frames overlap. clamp stops interpolation rings. The maps are hidden layers: the share of values rejected, and the share of frames covering each pixel. bias, darks and flats each name a folder or list of calibration frames, combined into a master, or one master file; lights are corrected as (light - dark, else bias) / flat, the master flat normalized to 1. Camera raws are read as linear sensor data, one pixel per 2x2 Bayer cell)"##,
         enabled: |_| Ok(()),
         run,
         journal: false,
     }]
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod calibrate;
 
 #[cfg(test)]
 mod tests;

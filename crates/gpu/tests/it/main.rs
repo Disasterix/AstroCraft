@@ -33,6 +33,7 @@ fn the_instance_is_made_once() {
 
 mod bounded_readback;
 mod camera_raw;
+mod denoise;
 mod device_loss;
 mod parity;
 mod pipeline_errors;
