@@ -264,6 +264,8 @@ fn wraps(id: &str) -> bool {
             | "file.scripts.imageProcessor"
             | "file.scripts.loadFilesIntoStack"
             | "file.astro.stack"
+            | "filter.astro.installNoiseModel"
+            | "filter.astro.installDeconvolutionModel"
             | "file.automate.photomerge"
             | "file.automate.mergeToHdrPro"
             | "file.automate.lensCorrection"

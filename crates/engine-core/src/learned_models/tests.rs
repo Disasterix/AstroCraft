@@ -1,5 +1,5 @@
 use super::*;
-use crate::astro_cmds::{INSTALL_NOISE_MODEL, NOISE_REDUCTION};
+use crate::astro_cmds::{DECONVOLUTION, INSTALL_DECONVOLUTION_MODEL, INSTALL_NOISE_MODEL, NOISE_REDUCTION};
 use photocraft_geom::Rect;
 
 /// A safetensors file of the training script's network with 2 channels and small pseudo-random
@@ -68,7 +68,8 @@ fn pixels(s: &crate::Session) -> Vec<[f32; 4]> {
 
 /// One test, as the installed model is the process's: the learned method is refused (and the
 /// image kept) until a model is installed, a file that isn't a model installs nothing, and an
-/// installed model is copied into the Models folder, loaded and used.
+/// installed model is copied into the Models folder, loaded and used. Each method has its own
+/// model: the noise model doesn't make learned deconvolution run.
 #[test]
 fn the_learned_method_runs_the_installed_model_and_refuses_without_one() {
     let dir = std::env::temp_dir().join(format!("pc-learned-models-{}", std::process::id()));
@@ -84,17 +85,25 @@ fn the_learned_method_runs_the_installed_model_and_refuses_without_one() {
     let junk = dir.join("junk.safetensors");
     std::fs::write(&junk, b"not a model at all").unwrap();
     assert!(s.execute(INSTALL_NOISE_MODEL, json!({"path": junk.to_string_lossy()})).is_err());
-    assert!(!dir.join("Models").join(FILE).exists(), "nothing is installed from a bad file");
+    assert!(!dir.join("Models").join(file(ModelKind::NoiseReduction)).exists(), "nothing is installed from a bad file");
 
     let good = dir.join("mine.safetensors");
     std::fs::write(&good, model_bytes()).unwrap();
     let reply = s.execute(INSTALL_NOISE_MODEL, json!({"path": good.to_string_lossy()})).unwrap();
-    assert_eq!(std::fs::read(dir.join("Models").join(FILE)).unwrap(), model_bytes(), "{reply}");
+    assert_eq!(std::fs::read(dir.join("Models").join(file(ModelKind::NoiseReduction))).unwrap(), model_bytes(), "{reply}");
     assert!(reply["runsOn"].as_str().is_some_and(|r| !r.is_empty()), "{reply}");
     s.execute(NOISE_REDUCTION, json!({"method": "learned", "amount": 1})).unwrap();
     let after = pixels(&s);
     assert_ne!(after, before, "the learned method changed the image");
     assert!(after.iter().all(|p| p.iter().all(|v| v.is_finite())));
+
+    let refused = s.execute(DECONVOLUTION, json!({"method": "learned"})).unwrap_err().to_string();
+    assert!(refused.contains("installDeconvolutionModel"), "{refused}");
+    assert_eq!(pixels(&s), after, "a refused run leaves the image");
+    s.execute(INSTALL_DECONVOLUTION_MODEL, json!({"path": good.to_string_lossy()})).unwrap();
+    assert!(dir.join("Models").join(file(ModelKind::Deconvolution)).is_file());
+    s.execute(DECONVOLUTION, json!({"method": "learned", "protectBackground": false})).unwrap();
+    assert_ne!(pixels(&s), after, "the learned deconvolution changed the image");
     set_user_dir(None);
     let _ = std::fs::remove_dir_all(&dir);
 }

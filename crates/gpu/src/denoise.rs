@@ -368,7 +368,8 @@ impl TileNetwork for GpuDenoiser {
 /// were measured no faster).
 const APP_BUDGET: u64 = 512 << 20;
 
-/// Lets the learned Noise Reduction run on this machine's GPU: each model loaded from now on
+/// Lets the learned Noise Reduction and Deconvolution run on this machine's GPU (each loaded
+/// model gets a device budget of its own): each model loaded from now on
 /// ([`photocraft_algo::astro::learned::load`]) gets a [`GpuDenoiser`] on a headless device made the
 /// first time one is needed. A software adapter is refused (the CPU code is faster), and any
 /// failure leaves the model on the CPU, with the reason in its `runs_on`.

@@ -5,6 +5,11 @@ use super::*;
 /// A safetensors file of the training script's network with `base` channels; weights are small
 /// pseudo-random values, and the output layer's are `out_scale` times that.
 fn model_bytes(base: usize, out_scale: f32) -> Vec<u8> {
+    model_bytes_in(base, out_scale, 1)
+}
+
+/// As [`model_bytes`], taking `inputs` channels (the image and `inputs - 1` settings).
+fn model_bytes_in(base: usize, out_scale: f32, inputs: usize) -> Vec<u8> {
     let ch = [base, base * 2, base * 4, base * 8, base * 8];
     let mut shapes: Vec<(String, Vec<usize>)> = Vec::new();
     let mut conv = |name: String, shape: [usize; 4], out: usize| {
@@ -12,7 +17,7 @@ fn model_bytes(base: usize, out_scale: f32) -> Vec<u8> {
         shapes.push((format!("{name}.bias"), vec![out]));
     };
     for i in 0..5 {
-        let cin = if i == 0 { 1 } else { ch[i - 1] };
+        let cin = if i == 0 { inputs } else { ch[i - 1] };
         conv(format!("enc.{i}.0"), [ch[i], cin, 3, 3], ch[i]);
         conv(format!("enc.{i}.2"), [ch[i], ch[i], 3, 3], ch[i]);
     }
@@ -123,4 +128,32 @@ fn data_without_measurable_noise_still_gets_finite_units() {
     let model = Denoiser::from_safetensors(&model_bytes(2, 1.0)).unwrap();
     let out = model.denoise(&p, 1.0, &|_| true).unwrap();
     assert!(out.data.iter().all(|v| v.is_finite() && (-1.0..2.0).contains(v)), "values stay near the data");
+}
+
+/// A setting folded into the first layer's bias gives what feeding it as a constant input plane
+/// gives, away from the tile's edge (where the zero padding cuts the plane); and it changes the
+/// result, so it isn't simply dropped.
+#[test]
+fn a_setting_folded_into_the_bias_matches_a_constant_input_plane() {
+    let model = Denoiser::from_safetensors(&model_bytes_in(4, 1.0, 2)).unwrap();
+    assert_eq!(model.conditions(), 1);
+    let side = 320;
+    let image = noisy(side, side).data;
+    let mut both = image.clone();
+    both.extend(std::iter::repeat_n(0.7f32, side * side));
+    let fed = model.forward(&Maps { c: 2, h: side, w: side, data: both });
+    let folded = model.conditioned(&[0.7]).forward(&Maps { c: 1, h: side, w: side, data: image.clone() });
+    let at_zero = model.conditioned(&[0.0]).forward(&Maps { c: 1, h: side, w: side, data: image });
+    let (mut worst, mut changed) = (0.0f32, 0.0f32);
+    for y in 140..180 {
+        for x in 140..180 {
+            let i = y * side + x;
+            worst = worst.max((fed[i] - folded[i]).abs());
+            changed = changed.max((folded[i] - at_zero[i]).abs());
+        }
+    }
+    assert!(worst < 1e-3 * changed.max(1e-6) + 1e-5, "folded differs from fed by {worst} (the setting moves it by {changed})");
+    // The untrained test network damps what reaches it, so the move is small; it must still be far
+    // above the rounding that separates the folded and the fed result.
+    assert!(changed > 100.0 * worst.max(1e-8), "the setting must change the result (moved {changed}, folded vs fed {worst})");
 }

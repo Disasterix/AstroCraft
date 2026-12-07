@@ -68,6 +68,18 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
+/// The one method a setting of `command` belongs to, for a setting the other method ignores: the
+/// row is shown only while that method is chosen.
+fn method_of(command: &str, key: &str) -> Option<&'static str> {
+    use photocraft_engine::astro_cmds::{DECONVOLUTION, NOISE_REDUCTION};
+    match (command, key) {
+        (DECONVOLUTION, "psf" | "fwhm" | "iterations" | "regularization" | "deringing" | "protectBackground") => Some("richardsonLucy"),
+        (DECONVOLUTION, "strength") => Some("learned"),
+        (NOISE_REDUCTION, "threshold" | "scales" | "colorAmount") => Some("wavelet"),
+        _ => None,
+    }
+}
+
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
 /// Tree's and Picture Frame's `size` (a fraction of the canvas, an ornament scale) and Lens
 /// Correction's perspective `horizontal` / `vertical` (-100..100), and Lighting Effects' light
@@ -233,9 +245,12 @@ pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
 
 /// Whether `command` opens a schema dialog.
 pub fn has_dialog(command: &str) -> bool {
-    // The Filter Gallery has its own full-window dialog (gallery_ui); Install Noise Model asks for
-    // its file with the picker (it isn't a filter: no preview).
-    if command == "filter.filterGallery" || command == photocraft_engine::astro_cmds::INSTALL_NOISE_MODEL {
+    // The Filter Gallery has its own full-window dialog (gallery_ui); the Install … Model commands
+    // ask for their file with the picker (they aren't filters: no preview).
+    if matches!(
+        command,
+        "filter.filterGallery" | photocraft_engine::astro_cmds::INSTALL_NOISE_MODEL | photocraft_engine::astro_cmds::INSTALL_DECONVOLUTION_MODEL
+    ) {
         return false;
     }
     (command.starts_with("filter.")
@@ -365,6 +380,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
+            // Each method's own settings are shown only while it's chosen: the learned methods
+            // take Amount (Deconvolution also Strength and Luminance Only), the classical ones more.
+            if let Some(method) = method_of(command, &p.key) {
+                p = p.visible_when("method", method);
+            }
             if let ParamKind::Range { max, .. } = p.kind {
                 if is_pixel_param_of(command, &p.key) {
                     p = p.unit(UnitKind::Pixels);
@@ -382,6 +402,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     && let Some(allowed) = &allowed
                 {
                     options.retain(|(id, _)| allowed.contains(id));
+                }
+                // A method named after its two authors reads as their names, not as a camelCase id.
+                if command == photocraft_engine::astro_cmds::DECONVOLUTION && p.key == "method" {
+                    for (id, label) in options.iter_mut() {
+                        if id == "richardsonLucy" {
+                            *label = Label::from(tl!("Richardson–Lucy").to_string());
+                        }
+                    }
                 }
             }
             // Find What / Change To stop at 255 characters (#18269).

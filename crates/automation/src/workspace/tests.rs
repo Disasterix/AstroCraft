@@ -783,18 +783,22 @@ fn installed_profiles_listing_is_refused_for_automation() {
     assert!(refused.to_string().contains("ambient filesystem paths"), "{refused}");
 }
 
-/// The learned noise reduction's model lives in the app's Models folder, outside the roots:
-/// installing one and running the learned method are refused; the wavelet method is not.
+/// The learned methods' models live in the app's Models folder, outside the roots: installing
+/// one and running a learned method are refused; the classical methods are not.
 #[test]
-fn learned_noise_reduction_and_its_model_are_refused_for_automation() {
+fn learned_methods_and_their_models_are_refused_for_automation() {
     use serde_json::json;
-    for (id, params) in
-        [("filter.astro.installNoiseModel", json!({"path": "model.safetensors"})), ("filter.astro.noiseReduction", json!({"method": "learned"}))]
-    {
+    for (id, params) in [
+        ("filter.astro.installNoiseModel", json!({"path": "model.safetensors"})),
+        ("filter.astro.noiseReduction", json!({"method": "learned"})),
+        ("filter.astro.installDeconvolutionModel", json!({"path": "model.safetensors"})),
+        ("filter.astro.deconvolution", json!({"method": "learned"})),
+    ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id} {params}");
         assert!(authorize_engine_step(id, &params).is_err(), "{id} {params}");
     }
     assert!(authorize_engine_command("filter.astro.noiseReduction", &json!({"method": "wavelet"})).is_ok());
+    assert!(authorize_engine_command("filter.astro.deconvolution", &json!({"method": "richardsonLucy"})).is_ok());
 }
 
 #[test]

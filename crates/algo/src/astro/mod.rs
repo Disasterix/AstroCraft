@@ -34,7 +34,7 @@ mod tests;
 
 pub use background::{AreaMask, Background, BackgroundModel, BackgroundOutput, Correction, MASK_SIDE, SampleAreas, cell_rect};
 pub use cast::{CastColor, CastMethod, RemoveCast};
-pub use deconv::{Deconvolution, PsfSource};
+pub use deconv::{Deconvolution, DeconvolutionMethod, PsfSource};
 pub use denoise::{DenoiseMethod, NoiseReduction};
 pub use expr::Expression;
 pub use palette::{GreenMethod, OiiiSource, Palette, SyntheticGreen};

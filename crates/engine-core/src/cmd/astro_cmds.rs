@@ -8,10 +8,12 @@
 //! * `filter.astro.backgroundExtraction`: Remove Background Gradient (light pollution,
 //!   vignetting).
 //! * `filter.astro.stretch`: Stretch, for linear data (automatic, midtones or arcsinh).
-//! * `filter.astro.deconvolution`: Deconvolution (Richardson–Lucy with a measured star PSF).
+//! * `filter.astro.deconvolution`: Deconvolution (Richardson–Lucy with a measured star PSF, or a
+//!   trained network: the learned method).
 //! * `filter.astro.noiseReduction`: Noise Reduction (multiscale wavelet thresholding, or a
 //!   trained network: the learned method).
-//! * `filter.astro.installNoiseModel`: Install Noise Model, the learned method's model file
+//! * `filter.astro.installNoiseModel` and `filter.astro.installDeconvolutionModel`: Install Noise
+//!   Model and Install Deconvolution Model, the learned methods' model files
 //!   ([`crate::learned_models`]).
 //!
 //! Photoshop has no such filters, so the ids are our own and the menu is Filter › Astro. They run
@@ -19,9 +21,10 @@
 //! Filter, one history step, background job).
 
 use photocraft_algo::FilterParams;
+use photocraft_algo::astro::learned::ModelKind;
 use photocraft_algo::astro::{
-    AreaMask, Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Deconvolution, DenoiseMethod, Expression, GreenMethod,
-    NoiseReduction, OiiiSource, Palette, PsfSource, RemoveCast, SampleAreas, Stretch, StretchMethod, SyntheticGreen,
+    AreaMask, Background, BackgroundModel, BackgroundOutput, CastColor, CastMethod, Correction, Deconvolution, DeconvolutionMethod, DenoiseMethod, Expression,
+    GreenMethod, NoiseReduction, OiiiSource, Palette, PsfSource, RemoveCast, SampleAreas, Stretch, StretchMethod, SyntheticGreen,
 };
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -38,6 +41,7 @@ pub const STRETCH: &str = "filter.astro.stretch";
 pub const DECONVOLUTION: &str = "filter.astro.deconvolution";
 pub const NOISE_REDUCTION: &str = "filter.astro.noiseReduction";
 pub const INSTALL_NOISE_MODEL: &str = "filter.astro.installNoiseModel";
+pub const INSTALL_DECONVOLUTION_MODEL: &str = "filter.astro.installDeconvolutionModel";
 
 /// Every Filter › Astro command id.
 pub const IDS: [&str; 7] = [REMOVE_COLOR_CAST, SYNTHETIC_GREEN, PIXEL_EXPRESSION, BACKGROUND_EXTRACTION, STRETCH, DECONVOLUTION, NOISE_REDUCTION];
@@ -210,6 +214,7 @@ pub(crate) fn stretch(p: &Value) -> FilterParams {
 /// Deconvolution parameters (lenient).
 pub(crate) fn deconvolution(p: &Value) -> FilterParams {
     FilterParams::AstroDeconvolution(Deconvolution {
+        method: if word(p, "method") == "learned" { DeconvolutionMethod::Learned } else { DeconvolutionMethod::RichardsonLucy },
         psf: if word(p, "psf") == "manual" { PsfSource::Manual } else { PsfSource::Auto },
         fwhm: num(p, "fwhm", 2.5, 0.5, 20.0),
         iterations: num(p, "iterations", 20.0, 1.0, 100.0).round() as u32,
@@ -218,6 +223,7 @@ pub(crate) fn deconvolution(p: &Value) -> FilterParams {
         luminance_only: flag(p, "luminanceOnly", true),
         protect_background: flag(p, "protectBackground", true),
         amount: num(p, "amount", 1.0, 0.0, 1.0),
+        strength: num(p, "strength", 0.5, 0.0, 1.0),
     })
 }
 
@@ -276,9 +282,10 @@ fn run(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if let Err(why) = enabled_for(s, id) {
         return Err(EngineError::Other(why));
     }
-    // The learned method needs its model: refuse now rather than leave the image as it is.
-    if id == NOISE_REDUCTION && word(p, "method") == "learned" {
-        crate::learned_models::ensure_loaded().map_err(EngineError::Other)?;
+    // A learned method needs its model: refuse now rather than leave the image as it is.
+    if word(p, "method") == "learned" {
+        let kind = if id == DECONVOLUTION { ModelKind::Deconvolution } else { ModelKind::NoiseReduction };
+        crate::learned_models::ensure_loaded(kind).map_err(EngineError::Other)?;
     }
     if id == BACKGROUND_EXTRACTION && sample_areas(p) != SampleAreas::Auto {
         let mut prepared = p.clone();
@@ -354,7 +361,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Deconvolution…",
             menu: &["Filter", "Astro"],
             shortcut: None,
-            params: r##"{"psf":"auto|manual"="auto","fwhm":0.5..20=2.5,"iterations":1..100=20,"regularization":0..0.05=0.002,"deringing":0..1=0.7,"luminanceOnly":bool=true,"protectBackground":bool=true,"amount":0..1=1} (for linear data, before stretching. psf auto measures the star FWHM in pixels from the image's unclipped, isolated stars, falling back to fwhm; manual uses fwhm. Richardson–Lucy iterations; regularization damps noise; deringing keeps pixels from turning darker around bright stars; protectBackground leaves the sky background unchanged; luminanceOnly keeps the colours)"##,
+            params: r##"{"method":"richardsonLucy|learned"="richardsonLucy","psf":"auto|manual"="auto","fwhm":0.5..20=2.5,"iterations":1..100=20,"regularization":0..0.05=0.002,"deringing":0..1=0.7,"luminanceOnly":bool=true,"protectBackground":bool=true,"amount":0..1=1,"strength":0..1=0.5} (for linear data, before stretching. richardsonLucy: psf auto measures the star FWHM in pixels from the image's unclipped, isolated stars, falling back to fwhm; manual uses fwhm; Richardson–Lucy iterations; regularization damps noise. learned: a trained network that sharpens soft, elongated and misshapen stars where it finds them (such as a poorly flattened field's corners), with no PSF, leaving the noise as it was; only strength, luminanceOnly and amount apply; strength (models that take it, the second and later): 0 corrects star shapes only, 1 also makes stars about 0.6x as wide; on the GPU when there is one; needs a model installed with filter.astro.installDeconvolutionModel. richardsonLucy also: deringing keeps pixels from turning darker around bright stars; protectBackground leaves the sky background unchanged. Both: luminanceOnly keeps the colours)"##,
             enabled: |s| enabled_for(s, DECONVOLUTION),
             run: |s, p| run(s, DECONVOLUTION, p),
             journal: true,
@@ -376,14 +383,27 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: r##"{"path":str} (a model file (.safetensors) for Noise Reduction's learned method: checked, copied into the app's Models folder next to the other settings and loaded; replaces the model installed before. Reply: installed (the copy's path), runsOn (the GPU's name, or CPU and why))"##,
             enabled: |_| Ok(()),
-            run: |_, p| {
-                let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty());
-                let path = path.ok_or_else(|| EngineError::BadParams { cmd: INSTALL_NOISE_MODEL.into(), msg: "`path` names the model file".into() })?;
-                crate::learned_models::install(path).map_err(EngineError::Other)
-            },
+            run: |_, p| install(INSTALL_NOISE_MODEL, ModelKind::NoiseReduction, p),
+            journal: false,
+        },
+        CommandSpec {
+            id: INSTALL_DECONVOLUTION_MODEL,
+            label: "Install Deconvolution Model…",
+            menu: &["Filter", "Astro"],
+            shortcut: None,
+            params: r##"{"path":str} (a model file (.safetensors) for Deconvolution's learned method: checked, copied into the app's Models folder next to the other settings and loaded; replaces the model installed before. Reply: installed (the copy's path), runsOn (the GPU's name, or CPU and why))"##,
+            enabled: |_| Ok(()),
+            run: |_, p| install(INSTALL_DECONVOLUTION_MODEL, ModelKind::Deconvolution, p),
             journal: false,
         },
     ]
+}
+
+/// Installs the model file `path` names as the model of `kind`.
+fn install(id: &str, kind: ModelKind, p: &Value) -> Result<Value> {
+    let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let path = path.ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: "`path` names the model file".into() })?;
+    crate::learned_models::install(kind, path).map_err(EngineError::Other)
 }
 
 #[cfg(test)]

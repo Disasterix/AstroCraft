@@ -749,9 +749,11 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
 }
 
 /// Installing a model reads the named file and writes the app's Models folder; the learned noise
-/// reduction loads its model from that folder. Neither is inside the automation roots.
+/// reduction and deconvolution load their models from that folder. Neither is inside the
+/// automation roots.
 fn learned_model_may_read_ambient(id: &str, params: &Value) -> bool {
-    id == "filter.astro.installNoiseModel" || (id == "filter.astro.noiseReduction" && params.get("method").and_then(Value::as_str) == Some("learned"))
+    matches!(id, "filter.astro.installNoiseModel" | "filter.astro.installDeconvolutionModel")
+        || (matches!(id, "filter.astro.noiseReduction" | "filter.astro.deconvolution") && params.get("method").and_then(Value::as_str) == Some("learned"))
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {

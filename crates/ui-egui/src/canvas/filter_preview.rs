@@ -260,6 +260,18 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
 
 const FADE: &str = "edit.fade";
 
+/// A filter dialog's preview being computed, as the status bar shows it: until it lands, the canvas
+/// and the dialog still show the previous preview (or none), which alone doesn't say that a slow
+/// filter (Deconvolution, Noise Reduction, a large blur) is still at work.
+pub(crate) fn progress(app: &PhotocraftApp) -> Option<crate::panels::status_bar::Progress> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.filter_preview_worker.busy() {
+        return Some(crate::panels::status_bar::Progress { label: tl!("Rendering preview").to_owned(), fraction: None, cancel: None, refused: None });
+    }
+    let _ = app;
+    None
+}
+
 /// The preview session of `key`: everything that makes two requests the same target at any scale (document,
 /// revision, active layer, dialog and its open, the channel target, the addressed document, layer and mask or
 /// filter mask of the parameters, sources, command, tool colours and Match Color's source layer), not the other

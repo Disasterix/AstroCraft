@@ -68,7 +68,7 @@ impl GpuPolicy {
         if !self.enabled {
             return None;
         }
-        // The learned Noise Reduction follows the same policy.
+        // The learned Noise Reduction and Deconvolution follow the same policy.
         photocraft_automation::gpu::use_gpu_for_learned_denoise();
         Some(Box::new(photocraft_automation::gpu::GpuRenderer::lazy()))
     }

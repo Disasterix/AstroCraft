@@ -210,7 +210,7 @@ impl BandRenderer for GpuRenderer {
     }
 }
 
-/// Runs the learned Noise Reduction's models on the GPU from now on (see
+/// Runs the learned Noise Reduction and Deconvolution models on the GPU from now on (see
 /// [`photocraft_gpu::use_gpu_for_learned_denoise`]): the CLI calls it when its GPU policy is on.
 pub fn use_gpu_for_learned_denoise() {
     photocraft_gpu::use_gpu_for_learned_denoise();

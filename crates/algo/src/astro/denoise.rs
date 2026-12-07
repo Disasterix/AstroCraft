@@ -99,9 +99,9 @@ pub(crate) fn render(p: &NoiseReduction, src: &Image, ctx: &Ctx) -> Option<Image
     let mut out = src.clone();
     let n = src.ch;
     if p.method == DenoiseMethod::Learned {
-        let model = super::learned::loaded()?;
+        let model = super::learned::loaded(super::learned::ModelKind::NoiseReduction)?;
         for c in 0..cc {
-            let clean = model.denoise(&Plane::channel(src, c), p.amount);
+            let clean = model.run(&Plane::channel(src, c), p.amount);
             out.data.chunks_exact_mut(n).zip(&clean.data).for_each(|(px, v)| px[c] = *v);
         }
         return Some(out);

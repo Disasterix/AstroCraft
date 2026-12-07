@@ -544,7 +544,7 @@ fn main() -> eframe::Result {
     // the other settings and stay available as working spaces, proofs and printer profiles.
     if let Some(dir) = services::config_dir() {
         photocraft_engine::installed_profiles::set_user_dir(Some(dir.join("Profiles")));
-        // The learned Noise Reduction's model (Filter › Astro › Install Noise Model…).
+        // The learned methods' models (Filter › Astro › Install Noise Model…, Install Deconvolution Model…).
         photocraft_engine::learned_models::set_user_dir(Some(dir.join("Models")));
     }
 
@@ -556,7 +556,7 @@ fn main() -> eframe::Result {
     let prefs = &saved.prefs;
     // An adapter named in the environment is chosen at startup, which a forwarded launch never reaches.
     let rendering_mode = gpu_startup::rendering_prefs(&prefs.performance).1;
-    // The learned Noise Reduction runs on the GPU too, on a device of its own made when a model
+    // The learned Noise Reduction and Deconvolution run on the GPU too, on a device of their own made when a model
     // is first loaded; not when the canvas was set to the CPU.
     if rendering_mode != photocraft_engine::prefs::RenderingMode::Cpu {
         photocraft_gpu::use_gpu_for_learned_denoise();

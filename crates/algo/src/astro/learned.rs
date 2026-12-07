@@ -1,5 +1,7 @@
-//! Learned noise reduction: a small trained network (a U-Net) that removes noise from linear
-//! astro data, run on the CPU without any machine-learning library.
+//! Learned noise reduction and deconvolution: a small trained network (a U-Net) that removes
+//! noise from linear astro data, or sharpens blurred and misshapen stars, run on the CPU without
+//! any machine-learning library. Both kinds ([`ModelKind`]) are the same network with different
+//! weights, prepared and tiled the same way; each kind has its own loaded model ([`load`]).
 //!
 //! The network sees one colour channel at a time, in units of that channel's own noise: the sky
 //! level (median) is subtracted, the result divided by the noise sigma (measured from the median
@@ -36,6 +38,8 @@ const CORE: usize = 448;
 const MARGIN: usize = 32;
 /// The side of the tiles the network runs on: the kept middle and the margin on both sides.
 pub const TILE: usize = CORE + 2 * MARGIN;
+/// The most settings ([`Denoiser::conditions`]) a model may take.
+const MAX_CONDITIONS: usize = 4;
 
 /// Runs the network on prepared tiles somewhere other than this module's CPU code (a GPU).
 pub trait TileNetwork: Sync {
@@ -278,10 +282,42 @@ impl Denoiser {
         let up = (0..LEVELS).map(|i| conv_layer(&format!("up.{i}"), true)).collect::<Result<Vec<_>, _>>()?;
         let dec = (0..LEVELS).map(|i| block_at(&format!("dec.{i}"))).collect::<Result<Vec<_>, _>>()?;
         let out = conv_layer("out", false)?;
-        if enc[0].0.cin != 1 || out.cout != 1 {
-            return Err(err("the model must take and give one channel"));
+        if !(1..=1 + MAX_CONDITIONS).contains(&enc[0].0.cin) || out.cout != 1 {
+            return Err(err("the model must take one channel (and at most a few settings) and give one"));
         }
         Ok(Denoiser { enc, up, dec, out })
+    }
+
+    /// How many settings the model takes besides the image: its first layer's extra input
+    /// channels, each a constant plane (0 for noise reduction and the first deconvolution model; 1,
+    /// Strength, for later deconvolution models).
+    pub fn conditions(&self) -> usize {
+        self.enc[0].0.cin - 1
+    }
+
+    /// The model with `values` for its settings, as a one-input model. A constant input plane adds
+    /// the same amount to every output of the first 3×3 convolution, except in the tile's outermost
+    /// ring of pixels (where the zero padding cuts the kernel), which lies in the margin a tile's
+    /// result is cut from; so each setting is folded into that layer's bias. Missing values count
+    /// as 0; extra ones are ignored.
+    pub fn conditioned(&self, values: &[f32]) -> Denoiser {
+        let mut model = self.clone();
+        let first = &self.enc[0].0;
+        if first.cin == 1 {
+            return model;
+        }
+        let kk = first.k * first.k;
+        let mut w = Vec::with_capacity(first.cout * kk);
+        let mut b = first.b.clone();
+        for (co, bias) in b.iter_mut().enumerate() {
+            let at = |ci: usize| &first.w[(co * first.cin + ci) * kk..(co * first.cin + ci + 1) * kk];
+            w.extend_from_slice(at(0));
+            for ci in 1..first.cin {
+                *bias += values.get(ci - 1).copied().unwrap_or(0.0) * at(ci).iter().sum::<f32>();
+            }
+        }
+        model.enc[0].0 = Conv { cin: 1, cout: first.cout, k: first.k, w, b };
+        model
     }
 
     /// The network's weights, to run it elsewhere ([`TileNetwork`]).
@@ -419,20 +455,70 @@ impl Job {
 pub type NetworkFactory = dyn Fn(&Denoiser) -> Result<(Box<dyn TileNetwork + Send>, String), String> + Send + Sync;
 
 static FACTORY: RwLock<Option<Arc<NetworkFactory>>> = RwLock::new(None);
-static LOADED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
+static LOADED: RwLock<[Option<Arc<Loaded>>; 2]> = RwLock::new([None, None]);
 
-/// The model the learned Noise Reduction runs ([`load`]), and what it runs on.
+/// What a model was trained to do; each kind has its own model loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelKind {
+    /// Noise Reduction's learned method: removes noise.
+    NoiseReduction,
+    /// Deconvolution's learned method: sharpens soft, elongated or misshapen stars and detail.
+    Deconvolution,
+}
+
+impl ModelKind {
+    fn slot(self) -> usize {
+        match self {
+            ModelKind::NoiseReduction => 0,
+            ModelKind::Deconvolution => 1,
+        }
+    }
+}
+
+/// A model a learned method runs ([`load`]), and what it runs on.
 pub struct Loaded {
     model: Denoiser,
     network: Option<Box<dyn TileNetwork + Send>>,
     /// Where it runs: the GPU's name, or "CPU" and why.
     runs_on: Mutex<String>,
+    /// For a model with settings: the one-input model for the settings last asked for, and those.
+    variant: Mutex<Option<(Vec<f32>, Arc<Loaded>)>>,
 }
 
 impl Loaded {
-    /// `p` denoised (see [`Denoiser::denoise`]) on the network's device, or on the CPU when there
-    /// is none or it fails (then for good: [`Loaded::runs_on`] says why).
-    pub fn denoise(&self, p: &Plane, amount: f32) -> Plane {
+    /// How many settings the model takes ([`Denoiser::conditions`]).
+    pub fn conditions(&self) -> usize {
+        self.model.conditions()
+    }
+
+    /// The network on `p` with `values` for its settings ([`Denoiser::conditioned`]); a model
+    /// without settings ignores them. The one-input model (and its GPU network) is kept for the
+    /// next run with the same values.
+    pub fn run_with(&self, p: &Plane, amount: f32, values: &[f32]) -> Plane {
+        if self.model.conditions() == 0 {
+            return self.run(p, amount);
+        }
+        let variant = {
+            let mut slot = self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &*slot {
+                Some((v, m)) if v.as_slice() == values => m.clone(),
+                _ => {
+                    let m = Arc::new(make(self.model.conditioned(values)));
+                    *slot = Some((values.to_vec(), m.clone()));
+                    m
+                }
+            }
+        };
+        variant.run(p, amount)
+    }
+
+    /// The network on `p` (see [`Denoiser::denoise`]) on the network's device, or on the CPU when
+    /// there is none or it fails (then for good: [`Loaded::runs_on`] says why). A model with
+    /// settings runs with them all 0.
+    pub fn run(&self, p: &Plane, amount: f32) -> Plane {
+        if self.model.conditions() > 0 {
+            return self.run_with(p, amount, &[]);
+        }
         if let Some(net) = &self.network
             && !self.runs_on().starts_with("CPU")
         {
@@ -447,8 +533,22 @@ impl Loaded {
 
     /// Where the model runs: the GPU's name, or "CPU" and why.
     pub fn runs_on(&self) -> String {
+        if let Some((_, variant)) = &*self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            return variant.runs_on();
+        }
         self.runs_on.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
+}
+
+/// `model` on the network factory's device when it makes one, else on the CPU.
+fn make(model: Denoiser) -> Loaded {
+    let factory = FACTORY.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let (network, runs_on) = match factory.map(|f| f(&model)) {
+        Some(Ok((net, name))) => (Some(net), name),
+        Some(Err(why)) => (None, format!("CPU ({why})")),
+        None => (None, "CPU".into()),
+    };
+    Loaded { model, network, runs_on: Mutex::new(runs_on), variant: Mutex::new(None) }
 }
 
 /// Lets models run on another device: `factory` is asked for a network each time a model is
@@ -457,23 +557,25 @@ pub fn set_network_factory(factory: Option<Arc<NetworkFactory>>) {
     *FACTORY.write().unwrap_or_else(std::sync::PoisonError::into_inner) = factory;
 }
 
-/// Makes `model` the one the learned Noise Reduction runs, on the network factory's device when
-/// it makes one.
-pub fn load(model: Denoiser) -> Arc<Loaded> {
-    let factory = FACTORY.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let (network, runs_on) = match factory.map(|f| f(&model)) {
-        Some(Ok((net, name))) => (Some(net), name),
-        Some(Err(why)) => (None, format!("CPU ({why})")),
-        None => (None, "CPU".into()),
+/// Makes `model` the one the learned method of `kind` runs, on the network factory's device when
+/// it makes one. A model with settings runs as one-input models made for the settings asked for
+/// ([`Loaded::run_with`]); the one for all-zero settings is made now, so where it runs is known.
+pub fn load(kind: ModelKind, model: Denoiser) -> Arc<Loaded> {
+    let loaded = if model.conditions() == 0 {
+        Arc::new(make(model))
+    } else {
+        let zeros = vec![0.0; model.conditions()];
+        let variant = Arc::new(make(model.conditioned(&zeros)));
+        let runs_on = Mutex::new(variant.runs_on());
+        Arc::new(Loaded { model, network: None, runs_on, variant: Mutex::new(Some((zeros, variant))) })
     };
-    let loaded = Arc::new(Loaded { model, network, runs_on: Mutex::new(runs_on) });
-    *LOADED.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.clone());
+    LOADED.write().unwrap_or_else(std::sync::PoisonError::into_inner)[kind.slot()] = Some(loaded.clone());
     loaded
 }
 
-/// The model [`load`] made current, if any.
-pub fn loaded() -> Option<Arc<Loaded>> {
-    LOADED.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+/// The model of `kind` that [`load`] made current, if any.
+pub fn loaded(kind: ModelKind) -> Option<Arc<Loaded>> {
+    LOADED.read().unwrap_or_else(std::sync::PoisonError::into_inner)[kind.slot()].clone()
 }
 
 /// Index `i` reflected into `0..n` (… 2 1 0 1 2 … n−2 n−1 n−2 …).

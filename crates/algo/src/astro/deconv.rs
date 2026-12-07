@@ -14,6 +14,17 @@
 //! 4. **Background protection.** The sky background is mostly noise, which deconvolution only
 //!    makes worse; it is left as it was, fading in the result over a smooth signal mask.
 //!
+//! The learned method ([`DeconvolutionMethod::Learned`]) replaces step 2 with a trained network
+//! ([`super::learned`], [`super::learned::ModelKind::Deconvolution`]) that learned to sharpen
+//! soft, elongated and comatic stars (as poorly flattened fields have in the corners) from pairs
+//! made by blurring sharp data. It needs no PSF: the network judges the blur where it looks, so it
+//! can treat corners and centre differently. Models that take a Strength setting (the second and
+//! later) are asked for star shapes only (0) up to stars about 0.6 times as wide (1); the first
+//! model only corrects shapes. Only strength, luminance only and amount apply to it: it doesn't
+//! ring, and it sharpens a star by moving light from the halo into the core, which deringing would
+//! mostly undo; it leaves the noise as it was, so the background needs no protection (which would
+//! also leave faint stars soft).
+//!
 //! In RGB, `luminance_only` deconvolves the luminance and scales the channels by its change,
 //! which keeps colours and noise in the colour channels as they were; otherwise every channel is
 //! deconvolved on its own.
@@ -35,10 +46,26 @@ pub enum PsfSource {
     Manual,
 }
 
+/// How the image is deconvolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DeconvolutionMethod {
+    /// Richardson–Lucy with a Gaussian PSF.
+    #[default]
+    RichardsonLucy,
+    /// The trained network loaded with [`super::learned::load`] for
+    /// [`super::learned::ModelKind::Deconvolution`]; the PSF, iterations, regularization,
+    /// deringing and background protection don't apply.
+    Learned,
+}
+
 /// Deconvolution parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deconvolution {
+    /// Richardson–Lucy unless set (filters saved before the learned method read as it).
+    #[serde(default)]
+    pub method: DeconvolutionMethod,
     #[serde(default)]
     pub psf: PsfSource,
     /// 0.5–20 pixels: the star FWHM for the manual PSF.
@@ -55,11 +82,20 @@ pub struct Deconvolution {
     pub protect_background: bool,
     /// 0–1: how far toward the deconvolved image.
     pub amount: f32,
+    /// 0–1, learned method only, for models that take it: 0 corrects the star shapes to those of
+    /// the field's sharpest area; 1 also makes stars about 0.6 times as wide.
+    #[serde(default = "default_strength")]
+    pub strength: f32,
+}
+
+fn default_strength() -> f32 {
+    0.5
 }
 
 impl Default for Deconvolution {
     fn default() -> Self {
         Deconvolution {
+            method: DeconvolutionMethod::RichardsonLucy,
             psf: PsfSource::Auto,
             fwhm: 2.5,
             iterations: 20,
@@ -68,6 +104,7 @@ impl Default for Deconvolution {
             luminance_only: true,
             protect_background: true,
             amount: 1.0,
+            strength: default_strength(),
         }
     }
 }
@@ -197,9 +234,14 @@ fn signal_mask(lum: &Plane, fwhm: f32) -> Plane {
     })
 }
 
-/// The whole of `src` deconvolved; `None` for unsupported colour models.
+/// The whole of `src` deconvolved; `None` for unsupported colour models, and for the learned
+/// method when no model is loaded.
 pub(crate) fn render(p: &Deconvolution, src: &Image, ctx: &Ctx) -> Option<Image> {
     let cc = colour_channels(src, ctx)?;
+    let model = match p.method {
+        DeconvolutionMethod::Learned => Some(super::learned::loaded(super::learned::ModelKind::Deconvolution)?),
+        DeconvolutionMethod::RichardsonLucy => None,
+    };
     let lum = Plane::luminance(src, cc);
     let manual = p.fwhm.clamp(0.5, 20.0);
     let fwhm = match p.psf {
@@ -207,9 +249,14 @@ pub(crate) fn render(p: &Deconvolution, src: &Image, ctx: &Ctx) -> Option<Image>
         PsfSource::Manual => manual,
     };
     let kernel = gaussian(fwhm);
-    let mask = p.protect_background.then(|| signal_mask(&lum, fwhm));
+    let sharpen = |plane: &Plane| match &model {
+        Some(model) => model.run_with(plane, 1.0, &[p.strength.clamp(0.0, 1.0)]),
+        None => richardson_lucy(plane, &kernel, p.iterations, p.regularization),
+    };
+    let classical = model.is_none();
+    let mask = (classical && p.protect_background).then(|| signal_mask(&lum, fwhm));
     let amount = p.amount.clamp(0.0, 1.0);
-    let keep = p.deringing.clamp(0.0, 1.0);
+    let keep = if classical { p.deringing.clamp(0.0, 1.0) } else { 0.0 };
     // The final value of one sample from its original and deconvolved values.
     let finish = |i: usize, before: f32, after: f32| {
         let after = if after < before { before - (1.0 - keep) * (before - after) } else { after };
@@ -219,7 +266,7 @@ pub(crate) fn render(p: &Deconvolution, src: &Image, ctx: &Ctx) -> Option<Image>
     let mut out = src.clone();
     let n = src.ch;
     if cc == 3 && p.luminance_only {
-        let new_lum = richardson_lucy(&lum, &kernel, p.iterations, p.regularization);
+        let new_lum = sharpen(&lum);
         for (i, px) in out.data.chunks_exact_mut(n).enumerate() {
             let (l0, l1) = (lum.data[i], finish(i, lum.data[i], new_lum.data[i]));
             for v in &mut px[..3] {
@@ -229,7 +276,7 @@ pub(crate) fn render(p: &Deconvolution, src: &Image, ctx: &Ctx) -> Option<Image>
     } else {
         for c in 0..cc {
             let plane = Plane::channel(src, c);
-            let new = richardson_lucy(&plane, &kernel, p.iterations, p.regularization);
+            let new = sharpen(&plane);
             for (i, px) in out.data.chunks_exact_mut(n).enumerate() {
                 px[c] = finish(i, plane.data[i], new.data[i]);
             }

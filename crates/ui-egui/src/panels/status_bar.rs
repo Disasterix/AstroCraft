@@ -84,7 +84,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
         .map(|(label, tip, command)| StatusMessage::new(label).tone(Tone::Warn).command(CommandRef::new(command)).tooltip(tip));
-    let redraw = crate::background_redraw::progress(app);
+    let redraw = redraw_or_preview(app);
     let progress = job.as_ref().map(|(_, progress)| progress.clone());
     // The bar may run each group more than once in a pass (it measures the trailing group first); each run sends into
     // its group's outbox, and the last of each kind of event applies below.
@@ -120,6 +120,12 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::jobs_ui::cancel(app, *id);
     }
     chrome_ui::zoom_alert(app, invalid_zoom);
+}
+
+/// The canvas work the trailing group shows before the job: the background redraw, else a filter
+/// dialog's preview being computed.
+pub(crate) fn redraw_or_preview(app: &PhotocraftApp) -> Option<Progress> {
+    crate::background_redraw::progress(app).or_else(|| crate::canvas::filter_preview::progress(app))
 }
 
 /// The status bar's trailing group, in a row of its own centred down the bar's height, so its members stand on the

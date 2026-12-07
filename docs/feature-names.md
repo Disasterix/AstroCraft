@@ -13,9 +13,10 @@ Filter › Astro holds PhotoCraft's own astrophotography tools. Each name descri
 | Pixel Expression… | `filter.astro.pixelExpression` | Computes each channel from a formula of the pixel, its position and image statistics |
 | Remove Background Gradient… | `filter.astro.backgroundExtraction` | Models the sky background as a smooth surface and subtracts or divides it out; Show sample cells; Remove cells by clicking (Alt-click restores); Restore All; from the CLI, sample areas that avoid the selection, use only the selection, or are listed |
 | Stretch… | `filter.astro.stretch` | Stretches linear data: automatic (median and spread), midtones, or colour-preserving arcsinh |
-| Deconvolution… | `filter.astro.deconvolution` | Sharpens linear data by Richardson–Lucy deconvolution with a star size measured from the image (or given), with noise damping, deringing and background protection |
+| Deconvolution… | `filter.astro.deconvolution` | Sharpens linear data by Richardson–Lucy deconvolution with a star size measured from the image (or given), with noise damping, deringing and background protection. The Learned method runs a trained network instead, which sharpens soft and misshapen stars where it finds them |
 | Noise Reduction… | `filter.astro.noiseReduction` | Removes noise by multiscale wavelet thresholding, measuring the noise from the image; luminance and colour noise apart. The Learned method runs a trained network instead |
 | Install Noise Model… | `filter.astro.installNoiseModel` | Installs the model file that Noise Reduction's Learned method runs |
+| Install Deconvolution Model… | `filter.astro.installDeconvolutionModel` | Installs the model file that Deconvolution's Learned method runs |
 
 ## Infrared filters
 
